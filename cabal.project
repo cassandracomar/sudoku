@@ -70,9 +70,9 @@ program-options
                  -- source program. or at least, I can read it more easily and recognize what's happening
                  -- where.
                  -fmax-simplifier-iterations=32
-                 -fsimplifier-phases=4
-                 -fsimpl-tick-factor=800
-                 -funfolding-case-threshold=16
+                 -fsimplifier-phases=48
+                 -fsimpl-tick-factor=1600
+                 -funfolding-case-threshold=32
                  -funfolding-case-scaling=1600
                  -funfolding-use-threshold=200
                  -funfolding-dict-discount=1600
@@ -84,6 +84,8 @@ program-options
                  -- -ddump-rule-firings
                  -- -ddump-rule-rewrites
                  -ddump-simpl
+                 -ddump-stg-final
+                 -ddump-cmm
                  -ddump-asm
                  -ddump-to-file
                  -dno-typeable-binds
@@ -99,3 +101,4 @@ program-options
                  -- -fprof-cafs
                  -- -threaded
                  -fomit-yields
+                 -g

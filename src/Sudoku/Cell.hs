@@ -5,6 +5,7 @@
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE UndecidableInstances #-}
 {-# LANGUAGE ViewPatterns #-}
 {-# OPTIONS_GHC -Wno-incomplete-patterns #-}
 
@@ -18,7 +19,7 @@ import Data.Foldable (fold)
 import Data.Hashable (Hashable)
 import Data.List (intersperse)
 import Data.Primitive (Prim (..))
-import Data.Proxy (Proxy (..))
+import Data.Singletons.Base.CustomStar
 import Data.Vector.Generic.Lens (vectorTraverse)
 import Data.Vector.Unboxed (IsoUnbox (..))
 import Data.Word (Word16, Word8)
@@ -37,18 +38,14 @@ import Data.Vector.Unboxed.Mutable qualified as MVU
 import Data.Word16Set qualified as A.BS
 import GHC.Exts qualified as Exts
 
-data Digit = One | Two | Three | Four | Five | Six | Seven | Eight | Nine
-    deriving (Ord, Eq, Generic)
+$( singletons
+    [d|
+        data Digit = One | Two | Three | Four | Five | Six | Seven | Eight | Nine
+            deriving (Ord, Eq, Generic, Bounded)
+        |]
+ )
 
 instance Hashable Digit
-
-instance Enum Digit where
-    toEnum = intToDigit
-    fromEnum = digitToInt
-
-instance Bounded Digit where
-    minBound = One
-    maxBound = Nine
 
 lowerBound :: forall a. (Enum a, Bounded a) => Int
 lowerBound = fromEnum (minBound @a)
@@ -60,34 +57,56 @@ digitRange :: forall a c. (Enum a, Bounded a, Integral c) => [c]
 digitRange = [fromIntegral (lowerBound @a) .. fromIntegral (upperBound @a)]
 
 -- | rather than convert back and forth through `Int`, just look up the enum values
-digitToWord16 :: Digit -> Word16
-digitToWord16 d = W16# (wordToWord16# (int2Word# (dataToTag# d)))
+digitToWord16# :: Digit -> Word16
+digitToWord16# d = W16# (wordToWord16# (int2Word# (dataToTag# d)))
+{-# INLINE [4] digitToWord16# #-}
 
 -- | as for `digitToWord16`, lookup the digit for an enum value directly
-word16ToDigit :: Word16 -> Digit
-word16ToDigit (W16# w) = tagToEnum# (word2Int# (word16ToWord# w))
+word16ToDigit# :: Word16 -> Digit
+word16ToDigit# (W16# w) = tagToEnum# (word2Int# (word16ToWord# w))
+{-# INLINE [4] word16ToDigit# #-}
+
+{-# RULES
+"digitToWord16ToDigit" forall d. word16ToDigit# (digitToWord16# d) = d
+"word16ToDigitToWord16" forall d. digitToWord16# (word16ToDigit# d) = d
+    #-}
 
 -- | as for `digitToWord16`, lookup the digit for an enum value directly
-intToDigit :: Int -> Digit
-intToDigit (Exts.I# i) = tagToEnum# i
+intToDigit# :: Int -> Digit
+intToDigit# (Exts.I# i) = tagToEnum# i
+{-# INLINE [4] intToDigit# #-}
 
-digitToInt :: Digit -> Int
-digitToInt d = Exts.I# (dataToTag# d)
+digitToInt# :: Digit -> Int
+digitToInt# d = Exts.I# (dataToTag# d)
+{-# INLINE [4] digitToInt# #-}
+
+{-# RULES
+"digitToIntToDigit" forall d. intToDigit# (digitToInt# d) = d
+"IntToDigitToInt" forall d. digitToInt# (intToDigit# d) = d
+    #-}
+
+instance Enum Digit where
+    toEnum :: Int -> Digit
+    toEnum = intToDigit#
+    fromEnum :: Digit -> Int
+    fromEnum = digitToInt#
+
+$(promoteEnumInstance ''Digit)
 
 instance VP.Prim Digit where
     sizeOfType# _ = sizeOfType# (Proxy @Word16)
     alignmentOfType# _ = alignmentOfType# (Proxy @Word16)
-    indexByteArray# bs i = word16ToDigit (indexByteArray# @Word16 bs i)
-    readByteArray# bs i s = let !(# s', r #) = readByteArray# bs i s in (# s', word16ToDigit r #)
-    writeByteArray# bs i d = writeByteArray# bs i (digitToWord16 d)
-    setByteArray# bs o l d = setByteArray# bs o l (digitToWord16 d)
-    indexOffAddr# a i = word16ToDigit (indexOffAddr# a i)
-    readOffAddr# a i s = let !(# s', r #) = readOffAddr# a i s in (# s', word16ToDigit r #)
-    writeOffAddr# a i d = writeOffAddr# a i (digitToWord16 d)
+    indexByteArray# bs i = word16ToDigit# (indexByteArray# @Word16 bs i)
+    readByteArray# bs i s = let !(# s', r #) = readByteArray# bs i s in (# s', word16ToDigit# r #)
+    writeByteArray# bs i d = writeByteArray# bs i (digitToWord16# d)
+    setByteArray# bs o l d = setByteArray# bs o l (digitToWord16# d)
+    indexOffAddr# a i = word16ToDigit# (indexOffAddr# a i)
+    readOffAddr# a i s = let !(# s', r #) = readOffAddr# a i s in (# s', word16ToDigit# r #)
+    writeOffAddr# a i d = writeOffAddr# a i (digitToWord16# d)
 
 instance VU.IsoUnbox Digit Word16 where
-    toURepr = digitToWord16
-    fromURepr = word16ToDigit
+    toURepr = digitToWord16#
+    fromURepr = word16ToDigit#
 
 instance NFData Digit
 
@@ -133,7 +152,7 @@ deriving via (VU.UnboxViaPrim (CellSet a)) instance VG.Vector VU.Vector (CellSet
 
 instance VU.Unbox (CellSet a)
 
-instance (Enum a, TextShow a) => TextShow (CellSet a) where
+instance (Enum a, Bounded a, TextShow a) => TextShow (CellSet a) where
     showb (CellSet ps) =
         if A.BS.size ps < 5
             then
@@ -147,7 +166,7 @@ instance (Enum a, TextShow a) => TextShow (CellSet a) where
                        )
             else "           "
 
-instance (Enum a, TextShow a) => Show (CellSet a) where
+instance (Enum a, Bounded a, TextShow a) => Show (CellSet a) where
     show = toString . showb
 
 data Cell a
@@ -171,25 +190,32 @@ isKnown _ = False
 isPossibly :: forall a. Cell a -> Bool
 isPossibly = not . isKnown
 
-cellToWord16 :: Cell a -> Word16
-cellToWord16 (KnownRepr (W16# !w)) = W16# ((w `Exts.uncheckedShiftLWord16#` 1#) `Exts.orWord16#` 1#Word16)
-cellToWord16 (Possibly (CellSet (A.BS.BitSet (W16# !w)))) = W16# (w `Exts.uncheckedShiftLWord16#` 1#)
+cellToWord16# :: Cell a -> Word16
+cellToWord16# (KnownRepr (W16# !w)) = W16# ((w `Exts.uncheckedShiftLWord16#` 1#) `Exts.orWord16#` 1#Word16)
+cellToWord16# (Possibly (CellSet (A.BS.BitSet (W16# !w)))) = W16# (w `Exts.uncheckedShiftLWord16#` 1#)
+{-# INLINE [4] cellToWord16# #-}
 
-word16ToCell :: Word16 -> Cell a
-word16ToCell (W16# !w) = case Exts.andWord16# w 1#Word16 of
+word16ToCell# :: Word16 -> Cell a
+word16ToCell# (W16# !w) = case Exts.andWord16# w 1#Word16 of
     1#Word16 -> KnownRepr (W16# (w `Exts.uncheckedShiftRLWord16#` 1#))
     _ -> Possibly (CellSet (A.BS.BitSet (W16# (w `Exts.uncheckedShiftRLWord16#` 1#))))
+{-# INLINE [4] word16ToCell# #-}
+
+{-# RULES
+"cellToWord16ToCell" forall c. word16ToCell# (cellToWord16# c) = c
+"word16ToCellToWord16" forall c. cellToWord16# (word16ToCell# c) = c
+    #-}
 
 instance VP.Prim (Cell a) where
     sizeOfType# _ = sizeOfType# (Proxy @Word16)
     alignmentOfType# _ = alignmentOfType# (Proxy @Word16)
-    indexByteArray# bs i = word16ToCell (indexByteArray# @Word16 bs i)
-    readByteArray# bs i s = let !(# s', r #) = readByteArray# bs i s in (# s', word16ToCell r #)
-    writeByteArray# bs i d = writeByteArray# bs i (cellToWord16 d)
-    setByteArray# bs o l d = setByteArray# bs o l (cellToWord16 d)
-    indexOffAddr# a i = word16ToCell (indexOffAddr# a i)
-    readOffAddr# a i s = let !(# s', r #) = readOffAddr# a i s in (# s', word16ToCell r #)
-    writeOffAddr# a i d = writeOffAddr# a i (cellToWord16 d)
+    indexByteArray# bs i = word16ToCell# (indexByteArray# @Word16 bs i)
+    readByteArray# bs i s = let !(# s', r #) = readByteArray# bs i s in (# s', word16ToCell# r #)
+    writeByteArray# bs i d = writeByteArray# bs i (cellToWord16# d)
+    setByteArray# bs o l d = setByteArray# bs o l (cellToWord16# d)
+    indexOffAddr# a i = word16ToCell# (indexOffAddr# a i)
+    readOffAddr# a i s = let !(# s', r #) = readOffAddr# a i s in (# s', word16ToCell# r #)
+    writeOffAddr# a i d = writeOffAddr# a i (cellToWord16# d)
 
 newtype instance VU.MVector s (Cell a) = MV_Cell (VP.MVector s (Cell a))
 
@@ -201,11 +227,11 @@ deriving via (VU.UnboxViaPrim (Cell a)) instance VG.Vector VU.Vector (Cell a)
 
 instance VU.Unbox (Cell a)
 
-instance (TextShow a, Enum a, VU.IsoUnbox a Word16) => TextShow (Cell a) where
+instance (TextShow a, Enum a, Bounded a, VU.IsoUnbox a Word16) => TextShow (Cell a) where
     showb (Possibly cs) = showb cs
     showb (KnownRepr d) = "     " <> (showb @a (fromURepr d) <> "     ")
 
-instance (TextShow a, Enum a, VU.IsoUnbox a Word16) => Show (Cell a) where
+instance (TextShow a, Enum a, Bounded a, VU.IsoUnbox a Word16) => Show (Cell a) where
     show = toString . showb
 
 type CellPos = (Word8, Word8, Word8)
@@ -360,11 +386,11 @@ showLoc :: CellPos -> String
 showLoc = toString . showLocB
 
 -- | a `Traversal` that targets `Cell`s that can possibly take a particular value in the solved `Grid`
-possibly :: (Enum a) => a -> Traversal' (Cell a) (Cell a)
+possibly :: (Enum a, Bounded a) => a -> Traversal' (Cell a) (Cell a)
 possibly d = filtered (maybe False (A.BS.member d) . (^? _Possibly . _CellSet))
 {-# INLINE possibly #-}
 
 -- | a `Traversal` that targets `Cell`s that can take any of the values in the provided `CellSet`
-possiblyOf :: (Enum a) => CellSet a -> Traversal' (Cell a) (Cell a)
+possiblyOf :: (Enum a, Bounded a) => CellSet a -> Traversal' (Cell a) (Cell a)
 possiblyOf (CellSet ds) = filteredBy (_Possibly . _CellSet . filtered (not . A.BS.null . A.BS.intersection ds))
 {-# INLINE possiblyOf #-}

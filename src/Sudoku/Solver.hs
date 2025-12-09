@@ -47,6 +47,10 @@ alreadySolved :: (SolverMonad m) => Grid a -> m (Grid a)
 alreadySolved = ensure (view isSolved)
 {-# INLINE alreadySolved #-}
 
+gridNotContradicted :: (Alternative m) => Grid a -> m ()
+gridNotContradicted = guard . not . view isContradicted
+{-# INLINE gridNotContradicted #-}
+
 {- |
 this action yields the input grid if the grid pre- and post- simplifier execution are identical.
 -}
@@ -59,18 +63,19 @@ noProgress = ensure . gEq
 runSimplifierOnce :: forall m a. (SolverMonad m, ValueConstraint a) => Simplify Grid a -> Grid a -> m (Grid a)
 runSimplifierOnce !f !g =
     cannotProgress g g' <|> do
-        when (null contras) $ printStep f g res
-        unless (null contras) $ printContradictions (contras ^.. folded . to showb)
-        guard (null contras) $> g'
+        printStep f g res
+        unless contrasEmpty $ printContradictions (contras ^.. folded . to showb)
+        guard contrasEmpty $> g'
   where
     !res = runSimplifierPure f g
     !contras = res ^. contradictionDescs
+    !contrasEmpty = isn't _Contradicted res
     !solveCheck = fromMaybe False $ res ^? isSolvedRes
-    !g' = res ^. simplifierOutput & isSolved .~ solveCheck
-{-# INLINE runSimplifierOnce #-}
+    !g' = res ^. simplifierOutput & isSolved .~ solveCheck & isContradicted .~ not contrasEmpty
+{-# SPECIALIZE runSimplifierOnce :: Simplify Grid Digit -> Grid Digit -> Sudoku Digit (Grid Digit) #-}
 
 runCheapSimplifier :: forall m a. (SolverMonad m, ValueConstraint a) => Simplify Grid a -> Grid a -> m (Grid a)
-runCheapSimplifier !f !g = alreadySolved g <|> runSimplifierOnce f g
+runCheapSimplifier !f !g = gridNotContradicted g >> (alreadySolved g <|> runSimplifierOnce f g)
 {-# INLINE runCheapSimplifier #-}
 
 {- | run each basic strategy in sequence, interleaving strategies that should be run in between every pair of steps.

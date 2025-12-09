@@ -114,7 +114,7 @@
             sha256 = "sha256-HCT8LPu48Vd/CS+G53vPk7tDQAmd7zANtcItHaniYnA=";
             fetchSubmodules = true;
           };
-          buildInputs = with pkgs; [libunwind gflags openssl openssl.dev elfutils zstd.dev zstd protobufc protobufc.dev];
+          buildInputs = with pkgs; [libunwind gflags openssl openssl.dev elfutils zstd.dev zstd protobufc protobufc.dev elfutils.dev];
           nativeBuildInputs = with pkgs; [protobuf_29 cmake clang git pkg-config ninja autoPatchelfHook];
           cmakeFlags = [
             "-DENABLE_TOOL=LLVM"
@@ -134,6 +134,7 @@
             ldd create_gcov
             install -m755 profile_merger $out/bin/profile_merger
             install -m644 libperf_proto.a $out/lib/libperf_proto.a
+            install -m644 libperf_proto.so $out/lib/libperf_proto.so
             install -m644 third_party/glog/libglog.so.1 $out/lib/libglog.so.1
           '';
 

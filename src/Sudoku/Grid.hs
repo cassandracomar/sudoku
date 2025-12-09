@@ -31,12 +31,13 @@ import TextShow.Data.Char (showbLitChar)
 import TextShow.Data.List (showbListWith)
 
 -- import Data.Array.Accelerate qualified as A
-import Data.Word16Set qualified as A.BS
+
 import Data.List qualified as L
 import Data.Set qualified as S
 import Data.Text.Lazy.IO qualified as T
 import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as VU
+import Data.Word16Set qualified as A.BS
 
 ensure :: (Alternative f) => (a -> Bool) -> a -> f a
 ensure p a = a <$ guard (p a)
@@ -187,6 +188,7 @@ data Grid a = Grid
     , _knownTuples :: !(S.Set (CommonPossibilities a))
     , _contradictionSearched :: !(S.Set CellPos)
     , _isSolved :: !Bool
+    , _isContradicted :: !Bool
     }
     deriving (Generic)
 
@@ -212,7 +214,7 @@ chunksOf _ [] = []
 chunksOf n l = take n l : chunksOf n (drop n l)
 
 instance (VU.Unbox (Cell a), Ord a, Enum a, Bounded a) => Default (Grid a) where
-    def = Grid (VU.replicate 81 mkCell) mempty S.empty False
+    def = Grid (VU.replicate 81 mkCell) mempty S.empty False False
 
 rowAt :: (VU.Unbox (Cell a)) => Word8 -> SudokuSetTraversal a
 rowAt r =
@@ -268,19 +270,20 @@ l @\\ m = \g -> differenceOn g l m
 
 infixl 4 @\\
 
-removePossibilitiesOf :: (Enum a) => Fold s a -> s -> Cell a -> Cell a
+removePossibilitiesOf :: (Enum a, Bounded a) => Fold s a -> s -> Cell a -> Cell a
 removePossibilitiesOf l s = over (_Possibly . _CellSet) (A.BS.\\ A.BS.fromList (s ^.. l))
 {-# INLINE removePossibilitiesOf #-}
 
-removePossibilitiesOfOn :: (Enum a) => IndexedTraversal' CellPos (Grid a) (Cell a) -> Fold s a -> s -> Grid a -> Grid a
+removePossibilitiesOfOn ::
+    (Enum a, Bounded a) => IndexedTraversal' CellPos (Grid a) (Cell a) -> Fold s a -> s -> Grid a -> Grid a
 removePossibilitiesOfOn l d s = over l (removePossibilitiesOf d s)
 {-# INLINE removePossibilitiesOfOn #-}
 
-removePossibilities :: (Data.Foldable.Foldable t, Enum a) => t a -> Cell a -> Cell a
+removePossibilities :: (Foldable t, Enum a, Bounded a) => t a -> Cell a -> Cell a
 removePossibilities = removePossibilitiesOf folded
 {-# INLINE removePossibilities #-}
 
-removePossibility :: (Enum a) => a -> Cell a -> Cell a
+removePossibility :: (Enum a, Bounded a) => a -> Cell a -> Cell a
 removePossibility d = removePossibilities (S.singleton d)
 {-# INLINE removePossibility #-}
 
@@ -292,7 +295,7 @@ boxIndicator _ = ""
 addBoxes :: RegionIndicator -> [Builder] -> [Builder]
 addBoxes ri = L.intercalate [boxIndicator ri] . chunksOf 6
 
-showRow :: (TextShow a, Enum a, VU.IsoUnbox a Word16) => Grid a -> Word8 -> Builder
+showRow :: (TextShow a, Enum a, Bounded a, VU.IsoUnbox a Word16) => Grid a -> Word8 -> Builder
 showRow g i = fold $ "|" : (addBoxes Column displayRow <> ["|"])
   where
     displayRow = intersperse "|" (g ^.. runIndexedTraversal (rowAt i) . to showb)
@@ -303,10 +306,10 @@ underlineRow = fold $ replicate (9 * 12 + 3) (showbLitChar '_')
 dashRow :: Builder
 dashRow = fold $ replicate (9 * 12 + 3) "-"
 
-showRows :: (TextShow a, Enum a, VU.IsoUnbox a Word16) => Grid a -> [Builder]
+showRows :: (TextShow a, Enum a, Bounded a, VU.IsoUnbox a Word16) => Grid a -> [Builder]
 showRows g = dashRow : addBoxes Row (intersperse underlineRow ([1 .. 9] <&> showRow g)) <> [dashRow]
 
-instance (TextShow a, Enum a, VU.IsoUnbox a Word16) => TextShow (Grid a) where
+instance (TextShow a, Enum a, Bounded a, VU.IsoUnbox a Word16) => TextShow (Grid a) where
     showb g = unlinesB $ showRows g <> kts
       where
         kts = case lengthOf (knownTuples . folded) g > 0 of
@@ -314,14 +317,20 @@ instance (TextShow a, Enum a, VU.IsoUnbox a Word16) => TextShow (Grid a) where
             False -> []
     {-# SPECIALIZE showb :: Grid Digit -> Builder #-}
 
-instance (TextShow a, Enum a, VU.IsoUnbox a Word16) => Show (Grid a) where
+instance (TextShow a, Enum a, Bounded a, VU.IsoUnbox a Word16) => Show (Grid a) where
     show = toString . showb
 
 type SudokuSetTraversal a = ReifiedIndexedTraversal' CellPos (Grid a) (Cell a)
 
 mkGrid :: Rules -> Grid Digit
 mkGrid givenRules =
-    Grid{_grid = mkBoard, _knownTuples = S.empty, _contradictionSearched = S.empty, _isSolved = False}
+    Grid
+        { _grid = mkBoard
+        , _knownTuples = S.empty
+        , _contradictionSearched = S.empty
+        , _isSolved = False
+        , _isContradicted = False
+        }
   where
     givenDigits = (givenRules ^.. constraints . traversed . _Given) <&> ((_2 %~ view (re _Known)) . (_1 %~ vindex))
     mkBoard = VU.replicate 81 mkCell VU.// givenDigits

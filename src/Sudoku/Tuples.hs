@@ -8,13 +8,13 @@ import Control.Lens
 import Control.Monad (guard)
 import Control.Monad.Fix (fix)
 import Control.Monad.Logic (observeAll, observeMany)
-import Data.Word16Set (bsfolded)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable
 import Data.List (sort, sortBy)
 import Data.Maybe (fromMaybe)
 import Data.Set.Lens
 import Data.Word (Word16)
+import Data.Word16Set (bsfolded)
 import GHC.Word (Word8)
 import Sudoku.Cell (
     Cell (Possibly),
@@ -30,18 +30,18 @@ import Sudoku.Grid
 import Sudoku.Summaries (
     ExplainDesc (TupleDesc),
     RegionSummaries,
-    applySummary,
+    applySummary',
     byRegion,
     iconstantly,
     ixSummary,
  )
 import TextShow (TextShow)
 
-import Data.Word16Set qualified as A.BS
 import Data.Map.Monoidal.Strict qualified as M
 import Data.Set qualified as S
 import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as VU
+import Data.Word16Set qualified as A.BS
 
 newtype CellPartitions a = CellPartitions [CommonPossibilities a]
 
@@ -66,24 +66,24 @@ instance (Enum a, Ord a) => Semigroup (DigitPartitions a) where
 instance (Enum a, Ord a) => Monoid (DigitPartitions a) where
     mempty = DigitPartitions mempty
 
-cellPartitionSingleton :: (Enum a, Ord a) => CellPos -> Cell a -> Maybe (CellPartitions a)
+cellPartitionSingleton :: (Enum a, Bounded a, Ord a) => CellPos -> Cell a -> Maybe (CellPartitions a)
 cellPartitionSingleton loc cell@(Possibly (CellSet cs)) = Just (CellPartitions [CommonPossibilities (S.singleton (loc, cell)) (S.fromList $ A.BS.toList cs)])
 cellPartitionSingleton _ _ = Nothing
 
-digitPartitionsFor :: (Enum a, Ord a) => CellPos -> Cell a -> [DigitPartitions a]
+digitPartitionsFor :: (Enum a, Bounded a, Ord a) => CellPos -> Cell a -> [DigitPartitions a]
 digitPartitionsFor loc cell@(Possibly (CellSet cs)) = (\d -> DigitPartitions [CommonPossibilities (S.singleton (loc, cell)) (S.singleton d)]) <$> A.BS.toList cs
 digitPartitionsFor _ _ = []
 
 cellPartitions ::
-    (Enum a, Ord a) => IndexedFold CellPos (CellPos, Cell a) (RegionIndicator -> Word8 -> CellPartitions a)
+    (Enum a, Bounded a, Ord a) => IndexedFold CellPos (CellPos, Cell a) (RegionIndicator -> Word8 -> CellPartitions a)
 cellPartitions = iconstantly $ ifolding (\(loc, cell) -> Identity (loc, foldOf _Just $ cellPartitionSingleton loc cell))
 
 digitPartitions ::
-    (Enum a, Ord a) => IndexedFold CellPos (CellPos, Cell a) (RegionIndicator -> Word8 -> DigitPartitions a)
+    (Enum a, Bounded a, Ord a) => IndexedFold CellPos (CellPos, Cell a) (RegionIndicator -> Word8 -> DigitPartitions a)
 digitPartitions = iconstantly $ ifolding (\(loc, cell) -> Just (loc, fold $ digitPartitionsFor loc cell))
 
 cellUpdateFromPartitions ::
-    (Ord a, Enum a) =>
+    (Ord a, Enum a, Bounded a) =>
     Lens' s [CommonPossibilities a] -> CellPos -> RegionSummaries s -> A.BS.BitSet a
 cellUpdateFromPartitions sel pos summs =
     foldMapByOf
@@ -125,9 +125,9 @@ calculateNewTuplesAcross sel ri = foldMapOf (ix ri . byRegion . folded . sel) S.
 
 applyPartitions ::
     forall s a.
-    (VU.Unbox a, Enum a, Eq a, Ord a, Show a) =>
+    (VU.Unbox a, Enum a, Bounded a, Eq a, Ord a, Show a) =>
     Lens' s [CommonPossibilities a] -> Lens' (Grid a) (VU.Vector (Cell a)) -> RegionSummaries s -> Grid a -> Grid a
-applyPartitions l sel summs g = g & knownTuples .~ newTuples & applySummary mkUpdate sel summs
+applyPartitions l sel summs g = g & knownTuples .~ newTuples & applySummary' mkUpdate sel summs
   where
     kts = g ^. knownTuples
     -- updatedSumms = mergePartitionsInSummary _CellPartitions kts summs
@@ -138,7 +138,8 @@ applyPartitions l sel summs g = g & knownTuples .~ newTuples & applySummary mkUp
 
 explainPartitions ::
     forall a s.
-    (TextShow a, Enum a) => Grid a -> Lens' s [CommonPossibilities a] -> RegionIndicator -> Int -> s -> [ExplainDesc a]
+    (TextShow a, Enum a, Bounded a) =>
+    Grid a -> Lens' s [CommonPossibilities a] -> RegionIndicator -> Int -> s -> [ExplainDesc a]
 explainPartitions _ sel ri i cps
     | not (null parts') = fmap partToDesc parts'
     | otherwise = []
@@ -190,7 +191,8 @@ findMatchingLocs' cs = traversed . filteredBy (commonCells . filtered (matchingS
 
 cellPartition ::
     forall a.
-    (Ord a, VU.IsoUnbox a Word16, Enum a) => CellPos -> PartitionedPossibilities a -> Cell a -> PartitionedPossibilities a
+    (Ord a, VU.IsoUnbox a Word16, Enum a, Bounded a) =>
+    CellPos -> PartitionedPossibilities a -> Cell a -> PartitionedPossibilities a
 cellPartition _ pp cell | has _Known cell = pp
 cellPartition i pp cell = updatePartitions pp
   where
@@ -238,11 +240,13 @@ cellAtLoc :: SudokuSetTraversal a -> Grid a -> CellPos -> (CellPos, Cell a)
 cellAtLoc l' g loc = (loc, g ^. singular (runIndexedTraversal l' . index loc))
 
 -- | partition cells that share `CommonPossibilities`.
-partitionCells :: (Ord a, Enum a, VU.IsoUnbox a Word16) => SudokuSetTraversal a -> Grid a -> PartitionedPossibilities a
+partitionCells ::
+    (Ord a, Enum a, Bounded a, VU.IsoUnbox a Word16) => SudokuSetTraversal a -> Grid a -> PartitionedPossibilities a
 partitionCells l = ifoldlOf' (runIndexedTraversal l) cellPartition []
 
 -- | partition a complete set of the digits by the locations they can exist in.
-partitionDigits :: (Ord a, Enum a, VU.IsoUnbox a Word16) => SudokuSetTraversal a -> Grid a -> PartitionedPossibilities a
+partitionDigits ::
+    (Ord a, Enum a, Bounded a, VU.IsoUnbox a Word16) => SudokuSetTraversal a -> Grid a -> PartitionedPossibilities a
 partitionDigits l g = foldl' (digitPartition l g knowns possibilities) [] [toEnum 0 .. toEnum 8]
   where
     ~knowns = digitLocationsAllOn l _Known g
@@ -384,7 +388,7 @@ mergePartitions kps = fix $ \rec pp -> let pp' = go pp in if pp == pp' then pp e
 and remove digits not contained in the tuple from the set of possibilities of the cells within the tuple.
 -}
 simplifyFromTupleOf ::
-    (Ord a, Enum a, VU.Unbox a) => Grid a -> CommonPossibilities a -> Grid a
+    (Ord a, Enum a, Bounded a, VU.Unbox a) => Grid a -> CommonPossibilities a -> Grid a
 simplifyFromTupleOf g cp = cleanAll & knownTuples %~ S.insert cp
   where
     poss = cp ^. sharedPossibilities
@@ -409,7 +413,7 @@ simplifyFromTupleOf g cp = cleanAll & knownTuples %~ S.insert cp
 rest of the set.
 -}
 simplifyFromTuplesOf ::
-    (Ord a, TextShow a, VU.Unbox a, Enum a) =>
+    (Ord a, TextShow a, VU.Unbox a, Enum a, Bounded a) =>
     (SudokuSetTraversal a -> Grid a -> PartitionedPossibilities a) -> Grid a -> SudokuSetTraversal a -> Grid a
 simplifyFromTuplesOf partitionF g l = foldlOf' (traversed . filtered isTuple) simplifyFromTupleOf g partitions
   where
@@ -426,11 +430,11 @@ wholeGridBySet =
 {- | work across the entire grid and remove possible digits from all cells by looking for tuples formed by cells
 that must contain a complete set of the digits.
 -}
-simplifyFromCellTuples :: (Ord a, TextShow a, VU.Unbox a, Enum a, VU.IsoUnbox a Word16) => Grid a -> Grid a
+simplifyFromCellTuples :: (Ord a, TextShow a, VU.Unbox a, Enum a, Bounded a, VU.IsoUnbox a Word16) => Grid a -> Grid a
 simplifyFromCellTuples g = foldl' (simplifyFromTuplesOf partitionCells) g wholeGridBySet
 
 {- | work across the entire grid and remove possible digits from all cells by looking for tuples formed by digits
 along traversals where all digits must occur.
 -}
-simplifyFromDigitTuples :: (Ord a, TextShow a, VU.Unbox a, Enum a, VU.IsoUnbox a Word16) => Grid a -> Grid a
+simplifyFromDigitTuples :: (Ord a, TextShow a, VU.Unbox a, Enum a, Bounded a, VU.IsoUnbox a Word16) => Grid a -> Grid a
 simplifyFromDigitTuples g = foldl' (simplifyFromTuplesOf partitionDigits) g wholeGridBySet

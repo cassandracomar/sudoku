@@ -21,11 +21,12 @@ import Data.Hashable (Hashable)
 import Data.List (sort)
 import Data.Monoid (Sum (..))
 import Data.Utils ((>>>>))
-import Data.Vector.Generic.Lens (vectorIx)
+import Data.Vector.Generic.Lens (vectorIx, vectorTraverse)
 import Data.Vector.Unboxed (IsoUnbox)
 import Data.Word (Word16, Word8)
 import Data.Word16Set (bsfolded)
 import GHC.Base (inline)
+import GHC.Exts (coerce)
 import GHC.Generics (Generic)
 import GHC.TypeLits (Nat, natVal)
 import GHC.TypeLits.Singletons (KnownNat)
@@ -47,8 +48,8 @@ import Sudoku.Grid (
 import TextShow (TextShow (showb), toString)
 import TextShow.Data.List (showbListWith)
 
+import Data.BitMap qualified as BM
 import Data.Foldable qualified as F
-import Data.HashMap.Strict qualified as HM
 import Data.HashSet qualified as HS
 import Data.IntMap.Internal qualified as MM
 import Data.IntMap.Monoidal.Strict qualified as M
@@ -108,29 +109,29 @@ class SetLike a where
     setFull :: a
 
 instance (Enum a) => SetLike (CellSet a) where
-    !x `union` !y = CellSet $! _bitSet x `A.BS.union` _bitSet y
+    !x `union` !y = coerce $! _bitSet x `A.BS.union` _bitSet y
     {-# INLINE union #-}
-    setEmpty = CellSet A.BS.empty
+    setEmpty = coerce A.BS.empty
     {-# INLINE setEmpty #-}
-    !x `intersection` !y = CellSet $! _bitSet x `A.BS.intersection` _bitSet y
+    !x `intersection` !y = coerce $! _bitSet x `A.BS.intersection` _bitSet y
     {-# INLINE intersection #-}
-    setFull = CellSet completeDigitSet
+    setFull = coerce completeDigitSet
     {-# INLINE setFull #-}
 
 instance (SetLike a) => Semigroup (Union a) where
-    !x <> !y = Union $! runUnion x `union` runUnion y
+    Union !x <> Union !y = coerce $! x `union` y
     {-# INLINE (<>) #-}
 
 instance (SetLike a) => Semigroup (Intersects a) where
-    Intersects !x <> Intersects !y = Intersects $! x `intersection` y
+    Intersects !x <> Intersects !y = coerce $! x `intersection` y
     {-# INLINE (<>) #-}
 
 instance (SetLike a) => Monoid (Union a) where
-    mempty = Union setEmpty
+    mempty = coerce (setEmpty @a)
     {-# INLINE mempty #-}
 
 instance (SetLike a) => Monoid (Intersects a) where
-    mempty = Intersects setFull
+    mempty = coerce (setFull @a)
     {-# INLINE mempty #-}
 
 data NoMoreThan (n :: Nat) a where
@@ -222,7 +223,8 @@ occursTooFew = ifolding (Identity . (,OccursTooFew 1 <> OccursTooFew 0))
 {-# INLINE occursTooFew #-}
 
 possibilityCounting ::
-    (VU.IsoUnbox a Word16, Enum a) => IndexedFold CellPos (CellPos, Cell a) (M.MonoidalIntMap (OccursExactly 1 a))
+    (VU.IsoUnbox a Word16, Enum a, Bounded a) =>
+    IndexedFold CellPos (CellPos, Cell a) (M.MonoidalIntMap (OccursExactly 1 a))
 possibilityCounting = ifolding (Identity . over _2 (ifoldlOf' poss (flip . M.insert . fromEnum) M.empty))
   where
     poss = _Possibly . _CellSet . bsfolded . occursTooFew
@@ -344,7 +346,7 @@ summaryOf ::
     -> Fold c (AcrossRegion m3)
     -> s
     -> (RegionSummaries m1, RegionSummaries m2, RegionSummaries m3)
-summaryOf l m1 m2 m3 s = runST (initialize3x3 >>= flip (ifoldlMOf l ins) s >>= mkSumms)
+summaryOf l m1 m2 m3 s = runST $ initialize3x3 >>= flip (ifoldlMOf l ins) s >>= mkSumms
   where
     initialize = MVG.replicate (upperBound @a + 1) mempty
     initialize3 = (,,) <$> initialize <*> initialize <*> initialize
@@ -360,10 +362,22 @@ summaryOf l m1 m2 m3 s = runST (initialize3x3 >>= flip (ifoldlMOf l ins) s >>= m
 
 -- | apply updates derived from `RegionSummaries` to `s` as determined by the function `f` at each position (`CellPos`, `Cell`) in `s`.
 applySummary ::
+    (VU.Unbox a, Monoid c, VU.Unbox c) =>
+    (b -> c) -> (c -> CellPos -> a -> a) -> Lens' s (VU.Vector a) -> RegionSummaries b -> s -> s
+applySummary mk f sel summs = sel . cells %@~ (toSumms >>= f)
+  where
+    getSummary !rl !i = mk ((summs ^. rl . byRegion) V.! (fromIntegral i - 1))
+    toSumms (!r, !c, !b) = getSummary rows r <> getSummary columns c <> getSummary boxes b
+{-# INLINE applySummary #-}
+
+{- | apply updates derived from `RegionSummaries` to `s` as determined by the function `f` at each position (`CellPos`, `Cell`) in `s`
+with access to all summaries
+-}
+applySummary' ::
     (VU.Unbox a) =>
     (RegionSummaries b -> CellPos -> a -> a) -> Lens' s (VU.Vector a) -> RegionSummaries b -> s -> s
-applySummary f sel summs = sel . cells %@~ f summs
-{-# INLINE applySummary #-}
+applySummary' f sel summs = sel . cells %@~ f summs
+{-# INLINE applySummary' #-}
 
 explainSummary :: (Ord a) => (RegionIndicator -> Int -> b -> [ExplainDesc a]) -> RegionSummaries b -> [ExplainDesc a]
 explainSummary f summs = nubOrd . sort $ explainAcross Row <> explainAcross Column <> explainAcross Box
@@ -371,7 +385,7 @@ explainSummary f summs = nubOrd . sort $ explainAcross Row <> explainAcross Colu
     explainAcross ri = ifoldMapOf (ix ri . byRegion . traversed) (f ri) summs
 {-# INLINE explainSummary #-}
 
-cellSetList :: (Enum a) => Iso' [a] (CellSet a)
+cellSetList :: (Enum a, Bounded a) => Iso' [a] (CellSet a)
 cellSetList = iso (CellSet . A.BS.fromList) (A.BS.toList . _bitSet)
 {-# INLINE cellSetList #-}
 
@@ -396,7 +410,7 @@ data ExplainDesc a
     | TupleDesc !RegionIndicator !Int !(A.BS.BitSet a) !(A.BS.BitSet a)
     deriving (Eq, Ord, Generic)
 
-instance (TextShow a, Enum a) => TextShow (ExplainDesc a) where
+instance (TextShow a, Enum a, Bounded a) => TextShow (ExplainDesc a) where
     showb (AlreadyKnown ri i cs) = "In " <> showb ri <> " " <> showb (i + 1) <> ": " <> showb (A.BS.toList cs) <> " are already known."
     showb (SinglePoss ri i d) = "In  " <> showb ri <> " " <> showb (i + 1) <> ": cell can only take a single value, " <> showb d
     showb (SingleLoc ri i cs) = "Hidden Single in " <> showb ri <> " " <> showb (i + 1) <> ": " <> showb (A.BS.toList cs)
@@ -410,7 +424,7 @@ instance (TextShow a, Enum a) => TextShow (ExplainDesc a) where
       where
         toCellPos major minor = (ri, major, minor) ^. re _majorMinor . _2
 
-instance (TextShow a, Enum a) => Show (ExplainDesc a) where
+instance (TextShow a, Enum a, Bounded a) => Show (ExplainDesc a) where
     show = toString . showb
 
 explainKnowns :: (Enum a, TextShow a) => RegionIndicator -> Int -> Union (CellSet a) -> [ExplainDesc a]
@@ -419,10 +433,8 @@ explainKnowns ri i (Union (CellSet cs))
     | otherwise = []
 {-# INLINE explainKnowns #-}
 
-updateFromKnowns :: (Enum a, VU.Unbox a) => RegionSummaries (Union (CellSet a)) -> CellPos -> Cell a -> Cell a
-updateFromKnowns summs loc = _Possibly . _CellSet %~ (A.BS.\\ updates)
-  where
-    !updates = updateSet summs loc ^. _Union . _CellSet
+updateFromKnowns :: (Enum a, VU.Unbox a) => Union (CellSet a) -> CellPos -> Cell a -> Cell a
+updateFromKnowns (Union (CellSet !updates)) _ = _Possibly . _CellSet %~ (A.BS.\\ updates)
 {-# INLINE updateFromKnowns #-}
 
 maybeMarkKnown :: (VU.IsoUnbox a Word16) => Cell a -> Maybe a -> Cell a
@@ -430,7 +442,7 @@ maybeMarkKnown cell = const cell & outside _Just .~ mkKnown
 {-# INLINE maybeMarkKnown #-}
 
 updateFromNakedSingles ::
-    (VU.Unbox a, Enum a, Bounded a, VU.IsoUnbox a Word16) => RegionSummaries b -> CellPos -> Cell a -> Cell a
+    (VU.Unbox a, Enum a, Bounded a, VU.IsoUnbox a Word16) => b -> CellPos -> Cell a -> Cell a
 updateFromNakedSingles _ _ = whenSingletonPoss <**> maybeMarkKnown
   where
     isSingleton cs = A.BS.size cs == 1
@@ -438,44 +450,39 @@ updateFromNakedSingles _ _ = whenSingletonPoss <**> maybeMarkKnown
 {-# INLINE updateFromNakedSingles #-}
 
 explainNakedSingles ::
-    (Enum a, TextShow a, VU.Unbox a) =>
+    (Enum a, Bounded a, TextShow a, VU.Unbox a) =>
     RegionIndicator -> Int -> Union (CellSet a) -> [ExplainDesc a]
 explainNakedSingles ri i ds = ds ^.. _Union . _CellSet . bsfolded . to (SinglePoss ri i)
 {-# INLINE explainNakedSingles #-}
 
 singlePossibility ::
-    (VU.Unbox a, Enum a) => IndexedFold CellPos (CellPos, Cell a) (RegionIndicator -> Word8 -> Union (CellSet a))
+    (VU.Unbox a, Enum a, Bounded a) => IndexedFold CellPos (CellPos, Cell a) (RegionIndicator -> Word8 -> Union (CellSet a))
 singlePossibility = iconstantly $ ifolding (Identity . over _2 singlePoss)
   where
     singlePoss = Union . CellSet . A.BS.bitSetOf (_Possibly . _CellSet . filtered ((== 1) . A.BS.size) . bsfolded)
 {-# INLINE singlePossibility #-}
 
 filterSummaryByCount ::
-    (Eq a) =>
+    (Eq a, VU.Unbox a, Num a, Enum k, Bounded k, KnownNat (BM.BucketCount k)) =>
     RegionIndicator
     -> a
-    -> RegionSummaries (M.MonoidalIntMap (Sum a))
-    -> RegionSummaries (M.MonoidalIntMap (Sum a))
-filterSummaryByCount ri c = ix ri . byRegion %~ V.map (M.filter (== Sum c))
+    -> RegionSummaries (BM.BitMap k (Sum a))
+    -> RegionSummaries (BM.BitMap k (Sum a))
+filterSummaryByCount ri c = ix ri . byRegion %~ V.map (BM.filter (== Sum c))
 {-# INLINE filterSummaryByCount #-}
 
 filterSummariesByCount ::
-    (Eq a) => a -> RegionSummaries (M.MonoidalIntMap (Sum a)) -> RegionSummaries (M.MonoidalIntMap (Sum a))
+    (Eq a, VU.Unbox a, Num a, Enum k, Bounded k, KnownNat (BM.BucketCount k)) =>
+    a -> RegionSummaries (BM.BitMap k (Sum a)) -> RegionSummaries (BM.BitMap k (Sum a))
 filterSummariesByCount c = filterSummaryByCount Row c . filterSummaryByCount Column c . filterSummaryByCount Box c
 {-# INLINE filterSummariesByCount #-}
 
-findInSummary ::
-    (Enum k) => RegionSummaries (M.MonoidalIntMap (Sum Word16)) -> RegionIndicator -> Word8 -> A.BS.BitSet k
-findInSummary summs ri i = A.BS.bitSetOf (ix ri . ix (fromIntegral i) . itraversed . asIndex . enumerated) summs
-{-# INLINE findInSummary #-}
-
 {- | find the first value in the intersection between a `Cell`'s possibilities and a set of `Digit`s.
 if the `Cell` is already `Known`, or if the intersection is empty, give back the the original `Cell`.
-if a value could be found, that value is marked as `Known`.
-
-this works because the provided set of `Digit`s is exactly those values that only have a single home in
-the `Cell`'s `Row`\/`Column`\/`Box`. we ignore the possibility of multiple values needing to live in the
-same `Cell` here because this is handled during contradiction checking.
+if a value could be found, that value is marked as `Known`. this works because the provided set of
+`Digit`s is exactly those values that only have a single home in the `Cell`'s `Row`\/`Column`\/`Box`.
+we ignore the possibility of multiple values needing to live in the same `Cell` here because this is
+handled during contradiction checking.
 -}
 markUniqueKnown :: (Enum a, Bounded a, VU.IsoUnbox a Word16) => CellSet a -> Cell a -> Cell a
 markUniqueKnown (CellSet cs) = intersect <**> maybeMarkKnown
@@ -489,19 +496,21 @@ only take a single position.
 -}
 updateFromHiddenSingles ::
     (Enum a, VU.Unbox a, VU.IsoUnbox a Word16, Bounded a, Ord a) =>
-    RegionSummaries (M.MonoidalIntMap (Sum Word16)) -> CellPos -> Cell a -> Cell a
-updateFromHiddenSingles = findUpdates >>>> markUniqueKnown
-  where
-    -- `A.BS.union` together the values with only one possible location in this cell's regions -- if this cell
-    -- can take any of these values, we'll mark it `Known` here.
-    findUpdates s (r, c, b) = CellSet $! findInSummary s Row r <> findInSummary s Column c <> findInSummary s Box b
+    Union (CellSet a) -> CellPos -> Cell a -> Cell a
+updateFromHiddenSingles = const . (markUniqueKnown . view _Union)
 {-# INLINE updateFromHiddenSingles #-}
 
+mkHiddenSinglesUpd ::
+    (Enum a, Bounded a, KnownNat (BM.BucketCount a), VU.Unbox a) => BM.BitMap a (Sum Word16) -> Union (CellSet a)
+mkHiddenSinglesUpd = Union . CellSet . A.BS.bitSetOf (BM.bitMapping . asIndex)
+{-# INLINE mkHiddenSinglesUpd #-}
+
 explainHiddenSingles ::
-    (Enum a, TextShow a, Ord a) => RegionIndicator -> Int -> M.MonoidalIntMap (Sum Word16) -> [ExplainDesc a]
+    (Enum a, TextShow a, Ord a, Bounded a, KnownNat (BM.BucketCount a), VU.Unbox a) =>
+    RegionIndicator -> Int -> BM.BitMap a (Sum Word16) -> [ExplainDesc a]
 explainHiddenSingles ri i summ
-    | not (null summ) =
-        [SingleLoc ri i (A.BS.bitSetOf (ifolded . asIndex . enumerated) summ)]
+    | not (BM.null summ) =
+        [SingleLoc ri i (A.BS.bitSetOf (BM.bitMapping . asIndex) summ)]
     | otherwise = []
 {-# INLINE explainHiddenSingles #-}
 
@@ -521,7 +530,7 @@ iconstantly l = ifolding @Identity (\(i, s) -> pure (i, const (const (foldOf l (
 
 -- | a `Fold` that tabulates the values already `Known` across the `Cell`'s row/column/box
 knowns ::
-    (Enum a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Union (CellSet a)))
+    (Enum a, Bounded a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Union (CellSet a)))
 knowns = iconstantly $ ifolding (Identity . over _2 (Union . CellSet . A.BS.bitSetOf _Known))
 {-# INLINE knowns #-}
 
@@ -529,20 +538,21 @@ monoidalMapOf :: IndexedFold Int s a -> s -> M.MonoidalIntMap a
 monoidalMapOf l = ifoldlOf' (inline l) (flip . M.insert) M.empty
 {-# INLINE monoidalMapOf #-}
 
-digitCounting :: (Integral c) => IndexedFold Int Int (Sum c)
+digitCounting :: (Integral c) => IndexedFold a a (Sum c)
 digitCounting = ito (,Sum 1)
 {-# INLINE digitCounting #-}
 
--- | a `Fold` producing a map for each `Cell` that tracks how many possible locations for a value remain, across it's Row/Column/Box
+-- | a `Fold` producing a map for each `Cell` that tracks how many possible locations for a value remain, across it's `Row`\/`Column`\/`Box`
 countedPoss ::
-    (Enum a, Ord a, VU.IsoUnbox a Word16) =>
-    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (M.MonoidalIntMap (Sum Word16)))
-countedPoss = iconstantly $ ifolding @Identity (pure . over _2 (monoidalMapOf countDigits))
+    forall a.
+    (Enum a, Bounded a, Ord a, VU.IsoUnbox a Word16, KnownNat (BM.BucketCount a)) =>
+    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (BM.BitMap a (Sum Word16)))
+countedPoss = iconstantly $ ifolding @Identity (pure . over _2 (BM.bitMapOf countDigits))
   where
-    countDigits = _Possibly . _CellSet . bsfolded . from enumerated . digitCounting
+    countDigits = _Possibly . _CellSet . bsfolded . digitCounting
 {-# INLINE countedPoss #-}
 
-{- | a `Fold` producing a map for each `Cell` that tracks how many times a value has been marked as Known, across it's Row/Column/Box
+{- | a `Fold` producing a map for each `Cell` that tracks how many times a value has been marked as Known, across it's `Row`\/`Column`\/`Box`
 this should never exceed 1!
 -}
 countedKnowns ::
@@ -553,7 +563,7 @@ countedKnowns = iconstantly $ ifolding (Identity . over _2 (monoidalMapOf (_Know
 
 -- | a `Fold` producing a map of digit locations within a region of the grid
 valueAlignment ::
-    forall a. (Enum a, Ord a) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (LocationAlignment a))
+    forall a. (Enum a, Bounded a, Ord a) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (LocationAlignment a))
 valueAlignment = iconstantly $ ifolding (uncurry mk)
   where
     mk = (.) <$> (,) <*> allocateLocs >>>> Identity
@@ -628,7 +638,8 @@ noPossibilities = ifolding @Maybe (\(loc, cell) -> (loc, mk loc) <$ ensure cond 
 {-# INLINE noPossibilities #-}
 
 possibilitiesWithLoc ::
-    (Enum a, Ord a) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (M.MonoidalIntMap (Union (CellSet Word8))))
+    (Enum a, Bounded a, Ord a) =>
+    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (M.MonoidalIntMap (Union (CellSet Word8))))
 possibilitiesWithLoc = ifolding (\(loc, cell) -> Identity (loc, posses loc cell))
   where
     ins loc ri r a = M.insert a (ortho ri loc) r
@@ -636,7 +647,7 @@ possibilitiesWithLoc = ifolding (\(loc, cell) -> Identity (loc, posses loc cell)
 {-# INLINE possibilitiesWithLoc #-}
 
 contradictions ::
-    (Enum a, Ord a, VU.IsoUnbox a Word16) =>
+    (Enum a, Bounded a, Ord a, VU.IsoUnbox a Word16) =>
     IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Contradictions a))
 contradictions = (noPossibilities <|.|> possibilitiesWithLoc <|.|> countedKnowns) <. to (>>>> mkContra)
   where
@@ -648,7 +659,17 @@ type Solved a = Union (CellSet a)
 type Summary m a = (RegionSummaries (Contradictions a), RegionSummaries (Solved a), RegionSummaries m)
 
 type ValueConstraint a =
-    (VU.Unbox a, VU.IsoUnbox a Word16, VU.Unbox a, Enum a, Bounded a, Ord a, TextShow a, Hashable a, NFData a)
+    ( VU.Unbox a
+    , VU.IsoUnbox a Word16
+    , VU.Unbox a
+    , Enum a
+    , Bounded a
+    , Ord a
+    , TextShow a
+    , Hashable a
+    , NFData a
+    , KnownNat (BM.BucketCount a)
+    )
 
 {- | provides three summaries:
   1. a summary to check whether the grid is contradicted
@@ -662,14 +683,17 @@ summarizeWithContradictions ::
 summarizeWithContradictions l = summaryOf @MV.MVector @a (l . withIndex) contradictions solved
 {-# INLINE summarizeWithContradictions #-}
 
-solved :: (Enum a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Solved a))
+solved :: (Enum a, Bounded a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Solved a))
 solved = knowns
 {-# INLINE solved #-}
+
+regionIndices :: V.Vector Int
+regionIndices = V.generate 9 id
 
 checkSolved :: (Enum a) => RegionSummaries (Solved a) -> Bool
 checkSolved summs = checkAcross Row && checkAcross Column && checkAcross Box
   where
-    checkAcross ri = V.foldMap' (view (_Union . from _Intersects)) (summs ^. ix ri . byRegion) == mempty
+    checkAcross ri = V.all (== Union setFull) (summs ^. ix ri . byRegion)
 {-# INLINE checkSolved #-}
 
 data ContradictionDesc i a
@@ -693,57 +717,55 @@ instance (TextShow a, TextShow i, Num i) => Show (ContradictionDesc i a) where
     show = toString . showb
 
 findDigitRepeatsOn ::
-    (Ord a, Hashable a, Enum a) =>
+    (Hashable a, Enum a) =>
     RegionIndicator -> Int -> Int -> Sum Int -> Maybe (ContradictionDesc Int a)
 findDigitRepeatsOn !ri !l ~d !known
     | known > 1 = Just $! DigitRepeats (toEnum d) ri l
     | otherwise = Nothing
 
-digitsForcedIntoCells ::
-    forall a.
-    (Ord a, Hashable a, Enum a, NFData a) =>
-    HS.HashSet (ContradictionDesc Int a)
-    -> RegionIndicator
-    -> Int
-    -> M.MonoidalIntMap (Union (CellSet Word8))
-    -> M.MonoidalIntMap (Sum Int)
-    -> HS.HashSet (ContradictionDesc Int a)
-digitsForcedIntoCells !res !ri !i !poss !known = ifoldl' describe res singletonsByLoc
-  where
-    sel = itraversed <. _Union . _CellSet
-    whenSingleton d ps = A.BS.size ps == 1 && M.lookup d known < Just 1
-    singletonSel =
-        sel . ifiltered whenSingleton <. bsfolded . from enumerated . to (ri,i,) . from _majorMinor . _2
-    {-# INLINE singletonSel #-}
-    mergeSingletons d r loc = HM.insert loc (d : concat (HM.lookup loc r)) r
-    !singletonsByLoc = ifoldlOf' (reindexed toEnum singletonSel) mergeSingletons HM.empty poss
-    describe loc r = \case
-        d : d' : _ -> HS.insert (SharedCell d d' loc) r
-        _ -> r
-{-# SPECIALIZE digitsForcedIntoCells ::
-    HS.HashSet (ContradictionDesc Int Digit)
-    -> RegionIndicator
-    -> Int
-    -> M.MonoidalIntMap (Union (CellSet Word8))
-    -> M.MonoidalIntMap (Sum Int)
-    -> HS.HashSet (ContradictionDesc Int Digit)
-    #-}
+-- digitsForcedIntoCells ::
+--     forall a.
+--     (Ord a, Hashable a, Enum a, NFData a) =>
+--     HS.HashSet (ContradictionDesc Int a)
+--     -> RegionIndicator
+--     -> Int
+--     -> M.MonoidalIntMap (Union (CellSet Word8))
+--     -> M.MonoidalIntMap (Sum Int)
+--     -> HS.HashSet (ContradictionDesc Int a)
+-- digitsForcedIntoCells !res !ri !i !poss !known = ifoldl' describe res singletonsByLoc
+--   where
+--     sel = itraversed <. _Union . _CellSet
+--     whenSingleton d ps = A.BS.size ps == 1 && M.lookup d known < Just 1
+--     singletonSel =
+--         sel . ifiltered whenSingleton <. bsfolded . from enumerated . to (ri,i,) . from _majorMinor . _2
+--     {-# INLINE singletonSel #-}
+--     mergeSingletons d r loc = HM.insert loc (d : concat (HM.lookup loc r)) r
+--     !singletonsByLoc = ifoldlOf' (reindexed toEnum singletonSel) mergeSingletons HM.empty poss
+--     describe loc r = \case
+--         d : d' : _ -> HS.insert (SharedCell d d' loc) r
+--         _ -> r
+-- {-# SPECIALIZE digitsForcedIntoCells ::
+--     HS.HashSet (ContradictionDesc Int Digit)
+--     -> RegionIndicator
+--     -> Int
+--     -> M.MonoidalIntMap (Union (CellSet Word8))
+--     -> M.MonoidalIntMap (Sum Int)
+--     -> HS.HashSet (ContradictionDesc Int Digit)
+--     #-}
 
 digitContradicted ::
-    (Ord a, Enum a) =>
+    (Enum a) =>
     M.MonoidalIntMap (Union (CellSet Word8))
     -> M.MonoidalIntMap (Sum Int)
     -> a
     -> Bool
-digitContradicted !poss !known ~d
-    -- if the digit isn't known anywhere in the region
-    | M.lookup (fromEnum d) known < Just 1 =
-        -- and it's not possible anywhere in the region, then it's been contradicted
-        nullOf (folded . _Union . _CellSet . bsfolded) (M.lookup (fromEnum d) poss)
-    | otherwise = False
+digitContradicted !poss !known ~d = notKnown && notPossible
+  where
+    notKnown = M.lookup (fromEnum d) known < Just 1
+    notPossible = nullOf (folded . _Union . _CellSet . bsfolded) (M.lookup (fromEnum d) poss)
 
 findDigitContradiction ::
-    (Ord a, Hashable a, Enum a) =>
+    (Hashable a, Enum a) =>
     RegionIndicator
     -> Int
     -> M.MonoidalIntMap (Union (CellSet Word8))
@@ -756,34 +778,34 @@ findDigitContradiction !ri !l !poss !known ~d
 
 regionalContradictionsTest ::
     forall a.
-    (Ord a, Enum a, Bounded a, Hashable a, NFData a) =>
+    (Enum a, Bounded a, Hashable a) =>
     RegionIndicator
-    -> HS.HashSet (ContradictionDesc Int a)
     -> Int
+    -> HS.HashSet (ContradictionDesc Int a)
     -> Contradictions a
     -> HS.HashSet (ContradictionDesc Int a)
-regionalContradictionsTest !ri !res !l (Contradictions !empt !poss !known) = digitContradictions
+regionalContradictionsTest !ri !l !res (Contradictions !empt !poss !known) = digitContradictions
   where
     sel = _Union . _CellSet . bsfolded . from enumerated . to (ri,l,) . from _majorMinor . _2
     maybeIns = flip $ maybe <*> flip HS.insert
-    !sharedCell = digitsForcedIntoCells res ri l poss known
-    !cellContras = foldlOf' sel (flip (HS.insert . NoFillForCell)) sharedCell empt
+    -- !sharedCell = digitsForcedIntoCells res ri l poss known
+    !cellContras = foldlOf' sel (flip (HS.insert . NoFillForCell)) res empt
     !repeatedDigits = ifoldl' (flip . (findDigitRepeatsOn ri l >>>> maybeIns)) cellContras known
     !digitContradictions = F.foldl' (flip $ maybeIns . findDigitContradiction ri l poss known) repeatedDigits [minBound .. maxBound]
 {-# SPECIALIZE regionalContradictionsTest ::
     RegionIndicator
-    -> HS.HashSet (ContradictionDesc Int Digit)
     -> Int
+    -> HS.HashSet (ContradictionDesc Int Digit)
     -> Contradictions Digit
     -> HS.HashSet (ContradictionDesc Int Digit)
     #-}
 
 testForContradictions ::
-    (TextShow a, Ord a, Enum a, Bounded a, Hashable a, NFData a) =>
+    (Ord a, Enum a, Bounded a, Hashable a) =>
     RegionSummaries (Contradictions a) -> HS.HashSet (ContradictionDesc Int a)
-testForContradictions !summs = testAcross Row <> testAcross Column <> testAcross Box
+testForContradictions !summs = mempty & testAcross Row . testAcross Column . testAcross Box
   where
-    testAcross !ri = V.ifoldl' (regionalContradictionsTest ri) mempty (summs ^. ix ri . byRegion)
+    testAcross !ri !e = ifoldlOf' (ix ri . byRegion . vectorTraverse) (regionalContradictionsTest ri) e summs
 {-# INLINE testForContradictions #-}
 
 {- | if the possible locations for a digit within a set are aligned on intersecting sets (i.e. 2 only has two locations within a box and they're in the same column),

@@ -12,7 +12,6 @@ import Data.List (intercalate)
 import Data.Monoid (Sum)
 import Data.Text.Lazy (Text)
 import Data.Word (Word16)
-import Foreign (Word8)
 import Sudoku.Cell
 import Sudoku.Grid (
     Grid,
@@ -24,6 +23,7 @@ import Sudoku.Grid (
     printVerbose,
  )
 import Sudoku.Summaries (
+    AcrossRegion,
     ContradictionDesc,
     ExplainDesc (..),
     LocationAlignment,
@@ -40,6 +40,7 @@ import Sudoku.Summaries (
     explainSummary,
     filterSummariesByCount,
     knowns,
+    mkHiddenSinglesUpd,
     simplifyFromDigitsAligned,
     singlePossibility,
     summarizeWithContradictions,
@@ -63,8 +64,8 @@ import Sudoku.Tuples (
  )
 import TextShow (Builder, TextShow (showb), toLazyText, unlinesB)
 
+import Data.BitMap qualified as BM
 import Data.HashSet qualified as HS
-import Data.IntMap.Monoidal.Strict qualified as M
 import Data.Text.Lazy.IO qualified as T
 import Data.Vector.Unboxed qualified as VU
 
@@ -79,7 +80,15 @@ data SimplifierResult s a
 makeClassy ''SimplifierResult
 makeClassyPrisms ''SimplifierResult
 
-class (VU.Unbox a, Enum a, Ord a, TextShow a) => Simplifier f (s :: Type -> Type) a where
+class HasGrid (s :: Type -> Type) where
+    -- | get the underlying `grid` `VU.Vector` from the container type
+    gridLens :: Lens' (s a) (VU.Vector (Cell a))
+
+instance HasGrid Grid where
+    gridLens = grid
+    {-# INLINE gridLens #-}
+
+class (VU.Unbox a, Enum a, Ord a, TextShow a, HasGrid s) => Simplifier f (s :: Type -> Type) a where
     -- | type family to determine the kind of `Monoid` we need for a particular simplifier
     type MonoidFor f a
 
@@ -90,7 +99,7 @@ class (VU.Unbox a, Enum a, Ord a, TextShow a) => Simplifier f (s :: Type -> Type
     explain :: (TextShow a) => f -> s a -> RegionSummaries (MonoidFor f a) -> [ExplainDesc a]
 
     -- | collect a monoidal summary for this step -- this summary will be collated into `RegionSummaries` and provided to `simplify`
-    summarize :: f -> Fold (CellPos, Cell a) (RegionIndicator -> Word8 -> MonoidFor f a)
+    summarize :: f -> Fold (CellPos, Cell a) (AcrossRegion (MonoidFor f a))
 
     -- | friendly description of this simplifier's algorithm
     simplifierName :: f -> Builder
@@ -99,12 +108,6 @@ class (VU.Unbox a, Enum a, Ord a, TextShow a) => Simplifier f (s :: Type -> Type
     updateSummaries :: f -> s a -> RegionSummaries (MonoidFor f a) -> RegionSummaries (MonoidFor f a)
     updateSummaries _ _ = id
     {-# INLINE updateSummaries #-}
-
-    -- | get the underlying `grid` `VU.Vector` from the container type
-    gridLens :: f -> Lens' (s a) (VU.Vector (Cell a))
-    default gridLens :: (s ~ Grid) => f -> Lens' (s a) (VU.Vector (Cell a))
-    gridLens _ = grid
-    {-# INLINE gridLens #-}
 
 data SimplifyKnowns = SimplifyKnowns deriving (Eq)
 
@@ -119,7 +122,7 @@ data SimplifyDigitTuples = SimplifyDigitTuples deriving (Eq)
 data SimplifyPointing = SimplifyPointing deriving (Eq)
 
 type PrintConstraint f (s :: Type -> Type) a =
-    (TextShow a, Eq a, TextShow (s a), Ord a, Enum a, VU.Unbox a, Eq (s a))
+    (TextShow a, Eq a, TextShow (s a), Ord a, Enum a, Bounded a, VU.Unbox a, Eq (s a))
 
 class (PrintConstraint f s a) => PrintStep f (s :: Type -> Type) a where
     getSimplifierName :: f -> Builder
@@ -148,11 +151,12 @@ class (PrintConstraint f s a) => PrintStep f (s :: Type -> Type) a where
 instance {-# OVERLAPPABLE #-} (PrintConstraint f s a, Simplifier f s a) => PrintStep f s a where
     getSimplifierName = simplifierName @f @s @a
 
-instance (PrintConstraint SimplifyKnowns s a, Simplifier SimplifyKnowns s a) => PrintStep SimplifyKnowns s a where
+instance {-# OVERLAPS #-} (PrintConstraint SimplifyKnowns s a, ValueConstraint a, HasGrid s) => PrintStep SimplifyKnowns s a where
     getSimplifierName = simplifierName @SimplifyKnowns @s @a
     printStepImpl _ _ _ = return ()
 
-type SimplifierConstraint f (s :: Type -> Type) a = (Simplifier f s a, Monoid (MonoidFor f a), ValueConstraint a)
+type SimplifierConstraint f (s :: Type -> Type) a =
+    (Simplifier f s a, Monoid (MonoidFor f a), ValueConstraint a, HasGrid s)
 
 {- | Existential wrapper holding a simplifier. provides type-directed dispatch to the execution function for a simplifier along with a token
   to allow dispatch to other functions that need to know the type of the currently executing simplifier.
@@ -176,7 +180,7 @@ mkSimplify = Simplify <*> fullSimplifyStep
 
 collectSummaries ::
     forall f (s :: Type -> Type) a. (SimplifierConstraint f s a) => f -> s a -> Summary (MonoidFor f a) a
-collectSummaries f = summarizeWithContradictions (gridLens f . cells) (summarize @_ @s f)
+collectSummaries f = summarizeWithContradictions (gridLens . cells) (summarize @_ @s f)
 
 fullSimplifyStep :: forall f s a. (SimplifierConstraint f s a) => f -> s a -> SimplifierResult s a
 fullSimplifyStep f g
@@ -191,10 +195,10 @@ fullSimplifyStep f g
     !g' = if isSolved then g else simplify f summs' g
     exps = explain f g' summs'
 
-instance (ValueConstraint a) => Simplifier SimplifyKnowns Grid a where
+instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyKnowns s a where
     type MonoidFor SimplifyKnowns a = Union (CellSet a)
 
-    simplify _ = applySummary updateFromKnowns grid
+    simplify _ = applySummary id updateFromKnowns gridLens
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainKnowns
     {-# NOINLINE explain #-}
@@ -202,10 +206,10 @@ instance (ValueConstraint a) => Simplifier SimplifyKnowns Grid a where
     {-# INLINE summarize #-}
     simplifierName _ = "Remove Knowns from possible cell values"
 
-instance (ValueConstraint a) => Simplifier SimplifyNakedSingles Grid a where
+instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyNakedSingles s a where
     type MonoidFor SimplifyNakedSingles a = Union (CellSet a)
 
-    simplify _ = applySummary updateFromNakedSingles grid
+    simplify _ = applySummary id updateFromNakedSingles gridLens
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainNakedSingles
     {-# NOINLINE explain #-}
@@ -213,12 +217,12 @@ instance (ValueConstraint a) => Simplifier SimplifyNakedSingles Grid a where
     {-# INLINE summarize #-}
     simplifierName _ = "(Naked Single) Set cells with just one option to Known"
 
-instance (ValueConstraint a) => Simplifier SimplifyHiddenSingles Grid a where
-    type MonoidFor SimplifyHiddenSingles a = M.MonoidalIntMap (Sum Word16)
+instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a where
+    type MonoidFor SimplifyHiddenSingles a = BM.BitMap a (Sum Word16)
     updateSummaries _ _ = filterSummariesByCount 1
     {-# INLINE updateSummaries #-}
 
-    simplify _ = applySummary updateFromHiddenSingles grid
+    simplify _ = applySummary mkHiddenSinglesUpd updateFromHiddenSingles gridLens
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainHiddenSingles
     {-# NOINLINE explain #-}
@@ -228,7 +232,7 @@ instance (ValueConstraint a) => Simplifier SimplifyHiddenSingles Grid a where
 
 instance (ValueConstraint a) => Simplifier SimplifyPointing Grid a where
     type MonoidFor SimplifyPointing a = LocationAlignment a
-    simplify _ = simplifyFromDigitsAligned grid
+    simplify _ = simplifyFromDigitsAligned gridLens
     {-# INLINE simplify #-}
     explain _ _ _ = [LookedForPointing]
     summarize _ = valueAlignment

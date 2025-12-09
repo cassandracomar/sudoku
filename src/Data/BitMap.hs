@@ -1,265 +1,321 @@
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE Strict #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE UndecidableInstances #-}
+{-# OPTIONS_GHC -Wno-inline-rule-shadowing #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 module Data.BitMap where
 
-import Control.DeepSeq (NFData)
-import Control.Lens (Index, IndexedFold, IxValue, Ixed (..), asIndex, filtered, ifoldlMOf, ifoldring, lens)
+import Control.Lens (
+    Index,
+    IndexedFold,
+    IxValue,
+    Ixed (..),
+    Lens,
+    Lens',
+    foldMapOf,
+    folded,
+    foldlMOf,
+    ifoldlMOf,
+    ifoldring,
+    lens,
+    makePrisms,
+    view,
+    _1,
+ )
 import Control.Monad.ST (runST)
-import Data.Bits (Bits)
 import Data.Coerce (coerce)
 import Data.Functor (($>))
 import Data.Kind (Type)
 import Data.Monoid (Sum (..))
-import Data.Vector.Unboxed (IsoUnbox (..))
+import Data.Utils ((>>>>))
+import Data.Vector.Unboxed (As, IsoUnbox (..))
 import Data.Word (Word16)
-import GHC.Generics (Generic)
-import GHC.TypeLits (Nat)
+import GHC.TypeLits (Nat, type (+))
 import GHC.TypeLits.Singletons (KnownNat)
+import Prelude.Singletons (PBounded (..), PEnum (..))
 import TextShow (TextShow (showbList, showbPrec), showbParen)
 import Prelude hiding (foldl, foldl', foldr)
 
-import Data.BitSet qualified as BS
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as MVG
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as MVU
 import Data.Vector.Unboxed.Mutable.Sized qualified as MVSU
 import Data.Vector.Unboxed.Sized qualified as VSU
+import Data.Word16Set qualified as BS
 import GHC.Exts qualified as Exts
 
+type BucketCount k = FromEnum (MaxBound @k) + 1
+
+type Bucketed k v = (VU.Unbox v, Enum k, Bounded k, KnownNat (BucketCount k))
+
 -- | a fixed size map stored as an unboxed vector.
-newtype BitMap (n :: Nat) (c :: Type) (k :: Type) (v :: Type) where
-    BitMap :: {_bitMap :: VSU.Vector n c} -> BitMap n c k v
+data BitMap (k :: Type) (v :: Type) where
+    BitMap ::
+        -- we'd love to pack the KnownNat/other proofs in with this type but it imposes a severe runtime penalty.
+        -- this is because the GADT stores such proofs as dictionaries that need to be made available at runtime
+        -- and it creates dynamic lookups for functions that would otherwise be known statically.
+        { _bitMap :: !(VSU.Vector (BucketCount k) v)
+        -- ^ buckets in the fixed size map
+        , _keySet :: {-# UNPACK #-} !(BS.BitSet k)
+        -- ^ keys pointing to filled buckets in the fixed size map
+        }
+        -> BitMap k v
 
--- | a `9` entry map
-type DigitMap k v = BitMap 9 Word16 k v
+makePrisms ''BitMap
 
-deriving instance Generic (BitMap n c k v)
+bitMap ::
+    forall k v1 v2.
+    (VU.Unbox v2) => Lens (BitMap k v1) (BitMap k v2) (VSU.Vector (BucketCount k) v1) (VSU.Vector (BucketCount k) v2)
+bitMap = lens _bitMap (\(BitMap _ ks) v2 -> BitMap v2 ks)
 
-deriving via (VSU.Vector n c) instance (NFData k) => NFData (BitMap n c k v)
+keySet :: forall k v. Lens' (BitMap k v) (BS.BitSet k)
+keySet = lens _keySet (\(BitMap vs _) ks -> BitMap vs ks)
 
-deriving via (VSU.Vector n c) instance (VU.Unbox c, Eq c, KnownNat n) => Eq (BitMap n c k v)
+instance (Eq v, Bucketed k v) => Eq (BitMap k v) where
+    (BitMap bm1 ks1) == (BitMap bm2 ks2) = ks1 == ks2 && bm1 == bm2
 
-deriving via (VSU.Vector n c) instance (VU.Unbox c, Ord c, KnownNat n) => Ord (BitMap n c k v)
+instance (Ord v, Bucketed k v) => Ord (BitMap k v) where
+    (BitMap bm1 ks1) `compare` (BitMap bm2 ks2) = foldMapOf BS.bsfolded comp (ks1 `BS.union` ks2)
+      where
+        comp k = case (BS.member k ks1, BS.member k ks2) of
+            (True, True) -> VSU.unsafeIndex bm1 (fromEnum k) `compare` VSU.unsafeIndex bm2 (fromEnum k)
+            (True, False) -> GT
+            (False, True) -> LT
+            (False, False) -> EQ
 
-instance (Enum k, VU.IsoUnbox v c, Show k, Show v, VU.Unbox c, KnownNat n) => Show (BitMap n c k v) where
+instance (Show k, Show v, Bucketed k v) => Show (BitMap k v) where
     showsPrec p bm = showParen (p > 10) $ showString "fromList " . shows (toList bm)
 
-instance (Enum k, VU.IsoUnbox v c, TextShow k, TextShow v, VU.Unbox c, KnownNat n, TextShow k) => TextShow (BitMap n c k v) where
+instance (TextShow k, TextShow v, Bucketed k v) => TextShow (BitMap k v) where
     showbPrec p bm = showbParen (p > 10) $ "fromList " <> showbList (toList bm)
 
-instance (Monoid v, VU.IsoUnbox v c, VU.Unbox c, KnownNat n, Eq c) => Semigroup (BitMap n c k v) where
+instance (Monoid v, Bucketed k v) => Semigroup (BitMap k v) where
     (<>) = mergeWith (<>)
     {-# INLINE (<>) #-}
 
-instance (Monoid v, VU.IsoUnbox v c, VU.Unbox c, KnownNat n, Eq c) => Monoid (BitMap n c k v) where
+instance (Monoid v, Bucketed k v) => Monoid (BitMap k v) where
     mempty = empty
     {-# INLINE mempty #-}
 
-instance (KnownNat n) => VU.IsoUnbox (BitMap n c k v) (VSU.Vector n c) where
-    toURepr = coerce
-    fromURepr = coerce
+instance forall (n :: Nat) k v. (Bucketed k v, n ~ BucketCount k) => VU.IsoUnbox (BitMap k v) (VSU.Vector n v, BS.BitSet k) where
+    toURepr (BitMap bm ks) = (bm, ks)
+    fromURepr (bm, ks) = BitMap bm ks
 
-newtype instance VU.MVector s (BitMap n c k v) = MV_BitMap (VU.MVector s (VSU.Vector n c))
+newtype instance VU.MVector s (BitMap k v) = MV_BitMap (VU.MVector s (VSU.Vector (BucketCount k) v, BS.BitSet k))
 
-newtype instance VU.Vector (BitMap n c k v) = V_BitMap (VU.Vector (VSU.Vector n c))
+newtype instance VU.Vector (BitMap k v) = V_BitMap (VU.Vector (VSU.Vector (BucketCount k) v, BS.BitSet k))
 
-deriving via (VSU.Vector n c) instance (VU.Unbox c, KnownNat n) => MVG.MVector MVU.MVector (BitMap n c k v)
+deriving via
+    (BitMap k v `As` (VSU.Vector (BucketCount k) v, BS.BitSet k))
+    instance
+        (Bucketed k v) => MVG.MVector MVU.MVector (BitMap k v)
 
-deriving via (VSU.Vector n c) instance (VU.Unbox c, KnownNat n) => VG.Vector VU.Vector (BitMap n c k v)
+deriving via
+    (BitMap k v `As` (VSU.Vector (BucketCount k) v, BS.BitSet k))
+    instance
+        (Bucketed k v) => VG.Vector VU.Vector (BitMap k v)
 
-instance (VU.Unbox c, KnownNat n) => VU.Unbox (BitMap n c k v)
+instance (Bucketed k v) => VU.Unbox (BitMap k v)
 
-{-# INLINE insertWith #-}
-insertWith ::
-    forall (n :: Nat) c k v.
-    (Enum k, VU.Unbox c, VU.IsoUnbox v c) => (v -> v -> v) -> k -> v -> BitMap n c k v -> BitMap n c k v
-insertWith f k v (BitMap bm) = BitMap $! bm `VSU.unsafeUpd` [(fromEnum k, toURepr $ existing `f` v)]
+{-# INLINE [4] insertWith #-}
+insertWith :: forall k v. (Bucketed k v) => (v -> v -> v) -> k -> v -> BitMap k v -> BitMap k v
+insertWith f k v (BitMap bm ks) = BitMap bm' (BS.insert k ks)
   where
-    existing :: v
-    existing = fromURepr $ bm `VSU.unsafeIndex` fromEnum k
+    bm' = runST do
+        b <- VSU.thaw bm
+        MVSU.unsafeWrite b (fromEnum k) merged
+        VSU.unsafeFreeze b
+    merged :: v
+    merged
+        | BS.member k ks = (bm `VSU.unsafeIndex` fromEnum k) `f` v
+        | otherwise = v
+
+{-# INLINE [4] insert #-}
+insert :: forall k v. (Monoid v, Bucketed k v) => k -> v -> BitMap k v -> BitMap k v
+insert = insertWith (<>)
+
+{-# INLINE upsert #-}
+upsert :: forall k v. (Bucketed k v) => k -> v -> BitMap k v -> BitMap k v
+upsert = insertWith (const id)
+
+{-# RULES
+"insertWithRepeated" forall f k v1 v2 bm. insertWith f k v1 (insertWith f k v2 bm) = insertWith f k (v1 `f` v2) bm
+"insertWithMempty2" forall k bm. insertWith (<>) k mempty bm = bm
+    #-}
 
 {-# INLINE insertAllWith #-}
-insertAllWith ::
-    forall (n :: Nat) c k v.
-    (Enum k, VU.Unbox c, VU.IsoUnbox v c) =>
-    (v -> v -> v)
-    -> BitMap n c k v
-    -> [(k, v)]
-    -> BitMap n c k v
-insertAllWith f (BitMap bm) vs = BitMap $! bm `VSU.unsafeUpd` fmap (uncurry mergeExisting) vs
+insertAllWith :: forall k v. (Bucketed k v) => (v -> v -> v) -> BitMap k v -> [(k, v)] -> BitMap k v
+insertAllWith f (BitMap bm ks) vs = BitMap (bm `VSU.unsafeUpd` fmap (uncurry mergeExisting) vs) keyUpds
   where
-    mergeExisting k v = (fromEnum k, toURepr $! fromURepr (bm `VSU.unsafeIndex` fromEnum k) `f` v)
+    keyUpds = ks `BS.union` BS.bitSetOf (folded . _1) vs
+    mergeExisting k v
+        | BS.member k ks = (fromEnum k, (bm `VSU.unsafeIndex` fromEnum k) `f` v)
+        | otherwise = (fromEnum k, v)
 
-{- | as this map is fixed size, we initialize all entries to `mempty`. consequently, `get` is not a partial function
-as is usual for map types.
--}
-get :: forall (n :: Nat) c k v. (Enum k, VU.IsoUnbox v c, VU.Unbox c) => k -> BitMap n c k v -> v
-get k (BitMap bm) = fromURepr $ bm `VSU.unsafeIndex` fromEnum k
+get :: forall k v. (Bucketed k v) => k -> BitMap k v -> Maybe v
+get k bm@(BitMap _ ks)
+    | BS.member k ks = Just (bm ! k)
+    | otherwise = Nothing
 {-# INLINE get #-}
 
+-- | unsafe lookup function that reads the bucket for the given key without checking for validity. this can read uninitialized memory.
 {-# INLINE (!) #-}
-(!) :: forall (n :: Nat) c k v. (Enum k, VU.IsoUnbox v c, VU.Unbox c) => BitMap n c k v -> k -> v
-(!) = flip get
+(!) :: forall k v. (Bucketed k v) => BitMap k v -> k -> v
+(BitMap bm _) ! k = bm `VSU.unsafeIndex` fromEnum k
+
+{-# INLINE (!?) #-}
+(!?) :: forall k v. (Bucketed k v) => BitMap k v -> k -> Maybe v
+(!?) = flip get
 
 {-# INLINE empty #-}
-empty :: forall (n :: Nat) c k v. (VU.IsoUnbox v c, VU.Unbox c, VU.IsoUnbox v c, Monoid v, KnownNat n) => BitMap n c k v
-empty = BitMap $! VSU.replicate (toURepr @v mempty)
+empty :: forall k v. (Bucketed k v) => BitMap k v
+empty = BitMap (runST $ MVSU.unsafeNew @(BucketCount k) @_ @v >>= VSU.unsafeFreeze) BS.empty
 
 {-# INLINE singleton #-}
-singleton ::
-    forall (n :: Nat) c k v. (Enum k, VU.IsoUnbox v c, VU.Unbox c, Monoid v, KnownNat n) => k -> v -> BitMap n c k v
-singleton k v = BitMap $! _bitMap @_ @_ @_ @v empty `VSU.unsafeUpd` [(fromEnum k, toURepr v)]
+singleton :: forall k v. (Bucketed k v) => k -> v -> BitMap k v
+singleton k v = insertWith (const id) k v empty
 
 {-# INLINE mergeWith #-}
-mergeWith ::
-    forall (n :: Nat) c k v.
-    (VU.IsoUnbox v c, VU.Unbox c, KnownNat n) => (v -> v -> v) -> BitMap n c k v -> BitMap n c k v -> BitMap n c k v
-mergeWith f (BitMap b) (BitMap b') = BitMap $! VSU.zipWith f' b b'
-  where
-    f' a a' = toURepr $ fromURepr a `f` fromURepr a'
+mergeWith :: forall k v. (Bucketed k v) => (v -> v -> v) -> BitMap k v -> BitMap k v -> BitMap k v
+mergeWith f = mergeWithKey (const f)
 
 {-# INLINE mergeWithKey #-}
-mergeWithKey ::
-    forall (n :: Nat) c k v.
-    (Enum k, VU.IsoUnbox v c, VU.Unbox c, KnownNat n) =>
-    (k -> v -> v -> v) -> BitMap n c k v -> BitMap n c k v -> BitMap n c k v
-mergeWithKey f (BitMap b) (BitMap b') = BitMap $! VSU.izipWith f' b b'
+mergeWithKey :: forall k v. (Bucketed k v) => (k -> v -> v -> v) -> BitMap k v -> BitMap k v -> BitMap k v
+mergeWithKey f (BitMap !b !ks1) (BitMap !b' !ks2)
+    | BS.null ks1 = BitMap b' ks2
+    | BS.null ks2 = BitMap b ks1
+    | otherwise = BitMap bs ksMerged
   where
-    f' k a a' = toURepr $ fromURepr a `g` fromURepr a'
-      where
-        g = f (toEnum $ fromEnum k)
+    ksMerged = ks1 `BS.union` ks2
+    bs = runST $ MVSU.unsafeNew >>= flip (foldlMOf BS.bsfolded write) ksMerged >>= VSU.unsafeFreeze
+    read' !k !ks !bb
+        | BS.member k ks = Just $ VSU.unsafeIndex bb (fromEnum k)
+        | otherwise = Nothing
+    mergedRead k = case (read' k ks1 b, read' k ks2 b') of
+        (Just v, Just v') -> Just $ f k v v'
+        (Just v, _) -> Just v
+        (_, Just v') -> Just v'
+        _ -> Nothing
+    write bb k = case mergedRead k of
+        Just v -> MVSU.unsafeWrite bb (fromEnum k) v $> bb
+        Nothing -> pure bb
 
 {- | Reduce this bit map by applying a binary function to all elements,
 using the given starting value.
 -}
 {-# INLINE foldr #-}
-foldr ::
-    forall (n :: Nat) c k v b.
-    (Monoid v, VU.IsoUnbox v c, VU.Unbox c, KnownNat n) => (v -> b -> b) -> b -> BitMap n c k v -> b
-foldr f z (BitMap bs) = go (VSU.length bs) 0
-  where
-    go 0 !_ = z
-    go !n !i = fromURepr (bs `VSU.unsafeIndex` i) `f` go (pred n) (succ i)
+foldr :: forall k v b. (Bucketed k v) => (v -> b -> b) -> b -> BitMap k v -> b
+foldr = ifoldr . const
 
 {- | Reduce this bit map by applying a binary function to all elements,
 using the given starting value. this version is strict in the accumulator
 and associates to the left. it's also tail-recursive.
 -}
 {-# INLINE foldl' #-}
-foldl' ::
-    forall (n :: Nat) c k v b. (VU.IsoUnbox v c, VU.Unbox c, KnownNat n) => (b -> v -> b) -> b -> BitMap n c k v -> b
-foldl' f z (BitMap bs) = go z (VSU.length bs) 0
-  where
-    go !acc 0 !_ = acc
-    go !acc !n !i = go (f acc . fromURepr $ bs `VSU.unsafeIndex` i) (pred n) (succ i)
+foldl' :: forall k v b. (Bucketed k v) => (b -> v -> b) -> b -> BitMap k v -> b
+foldl' = ifoldl' . const
 
-{- | Reduce this bit map by applying a binary function to all elements,
+{- | Reduce this bit map by applying an indexed function to all elements,
 using the given starting value.
 -}
 {-# INLINE ifoldr #-}
-ifoldr ::
-    forall (n :: Nat) c k v b.
-    (Enum k, VU.IsoUnbox v c, VU.Unbox c, KnownNat n) => (k -> v -> b -> b) -> b -> BitMap n c k v -> b
-ifoldr f z (BitMap bs) = go (VSU.length bs) 0
+ifoldr :: forall k v b. (Bucketed k v) => (k -> v -> b -> b) -> b -> BitMap k v -> b
+ifoldr f z (BitMap bs ks)
+    | BS.null ks = z
+    | otherwise = go (VSU.length bs) 0
   where
     go 0 !_ = z
-    go !n !i = f (toEnum i) (fromURepr (bs `VSU.unsafeIndex` i)) $ go (pred n) (succ i)
+    go !n !i
+        | BS.member (toEnum i) ks = f (toEnum i) (bs `VSU.unsafeIndex` i) $ go (pred n) (succ i)
+        | otherwise = go (pred n) (succ i)
 
 {- | Reduce this bit map by applying an indexed function to all elements,
 using the given starting value. this version is strict in the accumulator
 and associates to the left. it's also tail-recursive.
 -}
 {-# INLINE ifoldl' #-}
-ifoldl' ::
-    forall (n :: Nat) c k v b.
-    (Enum k, VU.IsoUnbox v c, VU.Unbox c, KnownNat n) => (k -> b -> v -> b) -> b -> BitMap n c k v -> b
-ifoldl' f z (BitMap bs) = go z (VSU.length bs) 0
+ifoldl' :: forall k v b. (Bucketed k v) => (k -> b -> v -> b) -> b -> BitMap k v -> b
+ifoldl' f z (BitMap bs ks)
+    | BS.null ks = z
+    | otherwise = go z (VSU.length bs) 0
   where
+    merge !i !acc
+        | BS.member (toEnum i) ks = f (toEnum i) acc $! bs `VSU.unsafeIndex` i
+        | otherwise = acc
     go !acc 0 _ = acc
-    go !acc !n !i = go (f (toEnum i) acc . fromURepr $ bs `VSU.unsafeIndex` i) (pred n) (succ i)
+    go !acc !n !i = go (merge i acc) (pred n) (succ i)
 
 {-# INLINE ifoldMap' #-}
 ifoldMap' ::
-    forall (n :: Nat) c k v b.
-    (Enum k, VU.IsoUnbox v c, VU.Unbox c, Monoid b, KnownNat n) => (k -> v -> b) -> BitMap n c k v -> b
-ifoldMap' f = ifoldl' (\k b v -> b <> f k v) mempty
+    forall k v b. (Monoid b, Bucketed k v) => (k -> v -> b) -> BitMap k v -> b
+ifoldMap' f = ifoldl' (flip . (f >>>> (<>))) mempty
 
 {-# INLINE ifoldMap #-}
-ifoldMap ::
-    forall (n :: Nat) c k v b.
-    (Enum k, VU.IsoUnbox v c, VU.Unbox c, Monoid b, KnownNat n) => (k -> v -> b) -> BitMap n c k v -> b
-ifoldMap f = ifoldr (\k v b -> b <> f k v) mempty
+ifoldMap :: forall k v b. (Monoid b, Bucketed k v) => (k -> v -> b) -> BitMap k v -> b
+ifoldMap f = ifoldr (f >>>> (<>)) mempty
 
 {-# INLINE foldMap #-}
-foldMap ::
-    forall (n :: Nat) c k v b.
-    (Enum k, VU.IsoUnbox v c, VU.Unbox c, Monoid b, KnownNat n) => (v -> b) -> BitMap n c k v -> b
+foldMap :: forall k v b. (Monoid b, Bucketed k v) => (v -> b) -> BitMap k v -> b
 foldMap f = ifoldMap (const f)
 
 {-# INLINE foldMap' #-}
-foldMap' ::
-    forall (n :: Nat) c k v b.
-    (Enum k, VU.IsoUnbox v c, VU.Unbox c, Monoid b, KnownNat n) => (v -> b) -> BitMap n c k v -> b
+foldMap' :: forall k v b. (Monoid b, Bucketed k v) => (v -> b) -> BitMap k v -> b
 foldMap' f = ifoldMap' (const f)
 
+--  we use the tail-recursive `ifoldl'` here because it's much, much faster for the map type
 {-# INLINE bitMapping #-}
-bitMapping ::
-    forall (n :: Nat) c k v. (Enum k, VU.IsoUnbox v c, VU.Unbox c, KnownNat n) => IndexedFold k (BitMap n c k v) v
-bitMapping = ifoldring ifoldr
+bitMapping :: forall k v. (Bucketed k v) => IndexedFold k (BitMap k v) v
+bitMapping = ifoldring (\f -> ifoldl' (flip . f))
 
 {-# INLINE bitMapOf #-}
-bitMapOf ::
-    forall (n :: Nat) c k v s.
-    (Enum k, VU.IsoUnbox v c, VU.Unbox c, Semigroup v, Num c, Monoid v, KnownNat n) =>
-    IndexedFold k s v
-    -> s
-    -> BitMap n c k v
-bitMapOf l s = BitMap $ runST do
-    b <- MVSU.new
-    b' <- ifoldlMOf l write b s
-    VSU.unsafeFreeze b'
+bitMapOf :: forall k v s. (Bucketed k v) => IndexedFold k s v -> s -> BitMap k v
+bitMapOf l s = runST do
+    b <- MVSU.unsafeNew
+    (ks, b') <- ifoldlMOf l write (BS.empty, b) s
+    flip BitMap ks <$> VSU.unsafeFreeze b'
   where
-    write k b v = MVSU.unsafeWrite b (fromEnum k) (toURepr v) $> b
+    write k (ks, b) v = MVSU.unsafeWrite b (fromEnum k) v $> (BS.insert k ks, b)
 
 {-# INLINE toList #-}
-toList :: forall (n :: Nat) c k v. (Enum k, VU.IsoUnbox v c, VU.Unbox c, KnownNat n) => BitMap n c k v -> [(k, v)]
+toList :: forall k v. (Bucketed k v) => BitMap k v -> [(k, v)]
 toList bm = Exts.build (\k z -> ifoldr (curry k) z bm)
 
 {-# INLINE fromList #-}
-fromList ::
-    forall (n :: Nat) c k v. (Enum k, Monoid v, VU.IsoUnbox v c, VU.Unbox c, KnownNat n) => [(k, v)] -> BitMap n c k v
+fromList :: forall k v. (Monoid v, Bucketed k v) => [(k, v)] -> BitMap k v
 fromList = insertAllWith (<>) empty
 
 {-# INLINE keys #-}
-keys ::
-    forall (n :: Nat) c k v.
-    (Enum k, Enum c, VU.IsoUnbox v c, VU.Unbox c, KnownNat n, Num c, Bits c, Eq v, Monoid v) =>
-    BitMap n c k v -> BS.BitSet c k
-keys = BS.bitSetOf (bitMapping . filtered (/= mempty) . asIndex)
+keys :: forall k v. BitMap k v -> BS.BitSet k
+keys = view keySet
 
 {-# INLINE null #-}
-null :: forall (n :: Nat) c k v. (VU.Unbox c, Eq v, Monoid v, VU.IsoUnbox v c) => BitMap n c k v -> Bool
-null (BitMap bm) = VSU.all ((== mempty) . fromURepr @v @c) bm
+null :: forall k v. BitMap k v -> Bool
+null (BitMap _ ks) = BS.null ks
+
+{-# INLINE ifilter #-}
+ifilter :: forall k v. (Bucketed k v) => (k -> v -> Bool) -> BitMap k v -> BitMap k v
+ifilter p bm@(BitMap bb ks)
+    | BS.null ks = BitMap bb ks
+    | otherwise = BitMap bb ksFinal
+  where
+    maybeIns k ks' v = if p k v then BS.insert k ks' else ks'
+    ksFinal = ifoldl' maybeIns BS.empty bm
 
 {-# INLINE filter #-}
-filter ::
-    forall (n :: Nat) c k v.
-    (VU.IsoUnbox v c, VU.Unbox c, KnownNat n, Monoid v) =>
-    (v -> Bool) -> BitMap n c k v -> BitMap n c k v
-filter p (BitMap bm) = BitMap $! VSU.map (\c -> if p (fromURepr c) then c else toURepr @v mempty) bm
+filter :: forall k v. (Bucketed k v) => (v -> Bool) -> BitMap k v -> BitMap k v
+filter p = ifilter (const p)
 
-type instance IxValue (BitMap n c k v) = v
+type instance IxValue (BitMap k v) = v
 
-type instance Index (BitMap n c k v) = k
+type instance Index (BitMap k v) = k
 
-instance (Enum k, VU.IsoUnbox v c, VU.Unbox c, Monoid v, KnownNat n) => Ixed (BitMap n c k v) where
-    ix k = lens (get k) (flip (insertWith (<>) k))
+instance (Bucketed k v) => Ixed (BitMap k v) where
+    ix k = lens (! k) (flip (upsert k))
 
 instance VU.IsoUnbox (Sum Word16) Word16 where
     toURepr = coerce
