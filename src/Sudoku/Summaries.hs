@@ -1,4 +1,5 @@
 {-# LANGUAGE Strict #-}
+{-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 {- | this module provides monoidal summaries of a grid. these summaries provide the workhorses we use to actually define simplifier rules
@@ -258,16 +259,21 @@ instance (Monoid a) => Monoid (CellSummaries a) where
 
 data Contradictions a = Contradictions
     { _emptyLocs :: {-# UNPACK #-} !(Union (CellSet Word8))
-    , _possLocs :: !(M.MonoidalIntMap (Union (CellSet Word8)))
-    , _knownLocs :: !(M.MonoidalIntMap (Sum Int))
+    , _possLocs :: !(BM.BitMap a (Union (CellSet Word8)))
+    , _knownLocs :: !(BM.BitMap a (Sum Int))
     }
-    deriving (Eq, Ord)
 
-instance (Ord a, Enum a) => Semigroup (Contradictions a) where
+instance (KnownNat (BM.BucketCount a)) => Eq (Contradictions a) where
+    (==) = undefined
+
+instance (KnownNat (BM.BucketCount a)) => Ord (Contradictions a) where
+    compare = undefined
+
+instance (Ord a, Enum a, Bounded a, KnownNat (BM.BucketCount a)) => Semigroup (Contradictions a) where
     Contradictions e p k <> Contradictions e' p' k' = Contradictions (e <> e') (p <> p') (k <> k')
     {-# INLINE CONLIKE (<>) #-}
 
-instance (Ord a, Enum a) => Monoid (Contradictions a) where
+instance (Ord a, Enum a, Bounded a, KnownNat (BM.BucketCount a)) => Monoid (Contradictions a) where
     mappend = (<>)
     {-# INLINE mappend #-}
     mempty = Contradictions mempty mempty mempty
@@ -556,9 +562,9 @@ countedPoss = iconstantly $ ifolding @Identity (pure . over _2 (BM.bitMapOf coun
 this should never exceed 1!
 -}
 countedKnowns ::
-    (Enum a, Ord a, VU.IsoUnbox a Word16) =>
-    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (M.MonoidalIntMap (Sum Int)))
-countedKnowns = iconstantly $ ifolding (Identity . over _2 (monoidalMapOf (_Known . from enumerated . digitCounting)))
+    (Enum a, Bounded a, KnownNat (BM.BucketCount a), Ord a, VU.IsoUnbox a Word16) =>
+    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (BM.BitMap a (Sum Int)))
+countedKnowns = iconstantly $ ifolding (Identity . over _2 (BM.bitMapOf (_Known . digitCounting)))
 {-# INLINE countedKnowns #-}
 
 -- | a `Fold` producing a map of digit locations within a region of the grid
@@ -638,16 +644,16 @@ noPossibilities = ifolding @Maybe (\(loc, cell) -> (loc, mk loc) <$ ensure cond 
 {-# INLINE noPossibilities #-}
 
 possibilitiesWithLoc ::
-    (Enum a, Bounded a, Ord a) =>
-    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (M.MonoidalIntMap (Union (CellSet Word8))))
+    (Enum a, Bounded a, Ord a, KnownNat (BM.BucketCount a)) =>
+    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (BM.BitMap a (Union (CellSet Word8))))
 possibilitiesWithLoc = ifolding (\(loc, cell) -> Identity (loc, posses loc cell))
   where
-    ins loc ri r a = M.insert a (ortho ri loc) r
-    posses loc cell ri = const $ foldlOf' (_Possibly . _CellSet . bsfolded . from enumerated) (ins loc ri) mempty cell
+    ins loc ri r a = BM.insert a (ortho ri loc) r
+    posses loc cell ri = const $ foldlOf' (_Possibly . _CellSet . bsfolded) (ins loc ri) mempty cell
 {-# INLINE possibilitiesWithLoc #-}
 
 contradictions ::
-    (Enum a, Bounded a, Ord a, VU.IsoUnbox a Word16) =>
+    (Enum a, Bounded a, Ord a, VU.IsoUnbox a Word16, KnownNat (BM.BucketCount a)) =>
     IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Contradictions a))
 contradictions = (noPossibilities <|.|> possibilitiesWithLoc <|.|> countedKnowns) <. to (>>>> mkContra)
   where
@@ -678,7 +684,7 @@ type ValueConstraint a =
 -}
 summarizeWithContradictions ::
     forall a m s.
-    (IsoUnbox a Word16, Ord a, Enum a, Bounded a, Monoid m) =>
+    (IsoUnbox a Word16, Ord a, Enum a, Bounded a, Monoid m, KnownNat (BM.BucketCount a)) =>
     IndexedTraversal' CellPos s (Cell a) -> Fold (CellPos, Cell a) (AcrossRegion m) -> s -> Summary m a
 summarizeWithContradictions l = summaryOf @MV.MVector @a (l . withIndex) contradictions solved
 {-# INLINE summarizeWithContradictions #-}
@@ -718,9 +724,9 @@ instance (TextShow a, TextShow i, Num i) => Show (ContradictionDesc i a) where
 
 findDigitRepeatsOn ::
     (Hashable a, Enum a) =>
-    RegionIndicator -> Int -> Int -> Sum Int -> Maybe (ContradictionDesc Int a)
+    RegionIndicator -> Int -> a -> Sum Int -> Maybe (ContradictionDesc Int a)
 findDigitRepeatsOn !ri !l ~d !known
-    | known > 1 = Just $! DigitRepeats (toEnum d) ri l
+    | known > 1 = Just $! DigitRepeats d ri l
     | otherwise = Nothing
 
 -- digitsForcedIntoCells ::
@@ -754,22 +760,23 @@ findDigitRepeatsOn !ri !l ~d !known
 --     #-}
 
 digitContradicted ::
-    (Enum a) =>
-    M.MonoidalIntMap (Union (CellSet Word8))
-    -> M.MonoidalIntMap (Sum Int)
+    forall a.
+    (Enum a, Bounded a, KnownNat (BM.BucketCount a)) =>
+    BM.BitMap a (Union (CellSet Word8))
+    -> BM.BitMap a (Sum Int)
     -> a
     -> Bool
 digitContradicted !poss !known ~d = notKnown && notPossible
   where
-    notKnown = M.lookup (fromEnum d) known < Just 1
-    notPossible = nullOf (folded . _Union . _CellSet . bsfolded) (M.lookup (fromEnum d) poss)
+    notKnown = BM.get d known < Just 1
+    notPossible = nullOf (folded . _Union . _CellSet . bsfolded) (BM.get d poss)
 
 findDigitContradiction ::
-    (Hashable a, Enum a) =>
+    (Hashable a, Enum a, Bounded a, KnownNat (BM.BucketCount a)) =>
     RegionIndicator
     -> Int
-    -> M.MonoidalIntMap (Union (CellSet Word8))
-    -> M.MonoidalIntMap (Sum Int)
+    -> BM.BitMap a (Union (CellSet Word8))
+    -> BM.BitMap a (Sum Int)
     -> a
     -> Maybe (ContradictionDesc Int a)
 findDigitContradiction !ri !l !poss !known ~d
@@ -778,7 +785,7 @@ findDigitContradiction !ri !l !poss !known ~d
 
 regionalContradictionsTest ::
     forall a.
-    (Enum a, Bounded a, Hashable a) =>
+    (Enum a, Bounded a, Hashable a, KnownNat (BM.BucketCount a)) =>
     RegionIndicator
     -> Int
     -> HS.HashSet (ContradictionDesc Int a)
@@ -786,11 +793,12 @@ regionalContradictionsTest ::
     -> HS.HashSet (ContradictionDesc Int a)
 regionalContradictionsTest !ri !l !res (Contradictions !empt !poss !known) = digitContradictions
   where
+    fake = bogus
     sel = _Union . _CellSet . bsfolded . from enumerated . to (ri,l,) . from _majorMinor . _2
     maybeIns = flip $ maybe <*> flip HS.insert
     -- !sharedCell = digitsForcedIntoCells res ri l poss known
     !cellContras = foldlOf' sel (flip (HS.insert . NoFillForCell)) res empt
-    !repeatedDigits = ifoldl' (flip . (findDigitRepeatsOn ri l >>>> maybeIns)) cellContras known
+    !repeatedDigits = BM.ifoldl' (flip . (findDigitRepeatsOn ri l >>>> maybeIns)) cellContras known
     !digitContradictions = F.foldl' (flip $ maybeIns . findDigitContradiction ri l poss known) repeatedDigits [minBound .. maxBound]
 {-# SPECIALIZE regionalContradictionsTest ::
     RegionIndicator
@@ -801,7 +809,7 @@ regionalContradictionsTest !ri !l !res (Contradictions !empt !poss !known) = dig
     #-}
 
 testForContradictions ::
-    (Ord a, Enum a, Bounded a, Hashable a) =>
+    (Ord a, Enum a, Bounded a, Hashable a, KnownNat (BM.BucketCount a)) =>
     RegionSummaries (Contradictions a) -> HS.HashSet (ContradictionDesc Int a)
 testForContradictions !summs = mempty & testAcross Row . testAcross Column . testAcross Box
   where

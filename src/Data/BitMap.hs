@@ -9,6 +9,7 @@
 
 module Data.BitMap where
 
+import Control.DeepSeq (NFData)
 import Control.Lens (
     Index,
     IndexedFold,
@@ -34,6 +35,7 @@ import Data.Monoid (Sum (..))
 import Data.Utils ((>>>>))
 import Data.Vector.Unboxed (As, IsoUnbox (..))
 import Data.Word (Word16)
+import GHC.Generics (Generic)
 import GHC.TypeLits (Nat, type (+))
 import GHC.TypeLits.Singletons (KnownNat)
 import Prelude.Singletons (PBounded (..), PEnum (..))
@@ -65,6 +67,9 @@ data BitMap (k :: Type) (v :: Type) where
         -- ^ keys pointing to filled buckets in the fixed size map
         }
         -> BitMap k v
+    deriving (Generic)
+
+instance NFData (BitMap k v)
 
 makePrisms ''BitMap
 
@@ -186,17 +191,14 @@ mergeWith f = mergeWithKey (const f)
 
 {-# INLINE mergeWithKey #-}
 mergeWithKey :: forall k v. (Bucketed k v) => (k -> v -> v -> v) -> BitMap k v -> BitMap k v -> BitMap k v
-mergeWithKey f (BitMap !b !ks1) (BitMap !b' !ks2)
+mergeWithKey f bm1@(BitMap !b !ks1) bm2@(BitMap !b' !ks2)
     | BS.null ks1 = BitMap b' ks2
     | BS.null ks2 = BitMap b ks1
     | otherwise = BitMap bs ksMerged
   where
     ksMerged = ks1 `BS.union` ks2
     bs = runST $ MVSU.unsafeNew >>= flip (foldlMOf BS.bsfolded write) ksMerged >>= VSU.unsafeFreeze
-    read' !k !ks !bb
-        | BS.member k ks = Just $ VSU.unsafeIndex bb (fromEnum k)
-        | otherwise = Nothing
-    mergedRead k = case (read' k ks1 b, read' k ks2 b') of
+    mergedRead k = case (bm1 !? k, bm2 !? k) of
         (Just v, Just v') -> Just $ f k v v'
         (Just v, _) -> Just v
         (_, Just v') -> Just v'
@@ -315,6 +317,7 @@ type instance IxValue (BitMap k v) = v
 type instance Index (BitMap k v) = k
 
 instance (Bucketed k v) => Ixed (BitMap k v) where
+    {-# INLINE ix #-}
     ix k = lens (! k) (flip (upsert k))
 
 instance VU.IsoUnbox (Sum Word16) Word16 where

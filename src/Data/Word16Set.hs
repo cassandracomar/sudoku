@@ -252,12 +252,12 @@ last (BitSet (W16# bits)) =
 {-# INLINE last #-}
 
 -- | Convert this bit set set to a list of elements.
-{-# INLINE [0] toList #-}
+{-# INLINE [1] toList #-}
 toList :: (Enum a, Bounded a) => BitSet a -> [a]
 toList bs = Exts.build (\k z -> foldr k z bs)
 
 -- | Make a bit set from a list of elements.
-{-# INLINE [0] fromList #-}
+{-# INLINE [1] fromList #-}
 fromList :: (Enum a, Bounded a) => [a] -> BitSet a
 fromList xs = BitSet $! List.foldl' (\i x -> i `setBit` fromEnum x) 0 xs
 
