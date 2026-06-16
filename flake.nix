@@ -1,8 +1,9 @@
 {
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs";
+    nixpkgs.url = "github:nixos/nixpkgs/nixpkgs-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
     haskell-flake.url = "github:srid/haskell-flake";
+    haskell-language-server.url = "github:haskell/haskell-language-server";
     # llvm-hs.url = "github:cassandracomar/llvm-hs/llvm-16";
   };
 
@@ -19,294 +20,95 @@
         pkgs,
         ...
       }: let
-        # nixpkgs' = inputs.nixpkgs.legacyPackages.${system}.applyPatches {
-        #   name = "nixpkgs-patched";
-        #   src = inputs.nixpkgs;
-        #   patches = [
-        #     ./containers-0-8.patch
-        #   ];
-        # };
-        # accelerate-io = pkgs.fetchFromGitHub {
-        #   owner = "acceleratehs";
-        #   repo = "accelerate-io";
-        #   rev = "972aa4bca622252b23cac45f8f7a6e28f9a644dc";
-        #   sha256 = "sha256-h9fvrYgEVJlQkvMy+AYWehNnlYeqL5Nfrvfy8nH428w=";
-        # };
-        # capstone = pkgs.capstone.overrideAttrs (old: rec {
-        #   version = "5.0.3";
-        #   src = pkgs.fetchFromGitHub {
-        #     owner = "capstone-engine";
-        #     repo = "capstone";
-        #     rev = version;
-        #     hash = "sha256-LZ10czBn5oaKMHQ8xguC6VZa7wvEgPRu6oWt/22QaDs=";
-        #   };
-        # });
-        # libcxxStdenv =
-        #   pkgs.overrideCC (
-        #     pkgs.llvmPackages.libcxxStdenv.override (old: {
-        #       hostPlatform =
-        #         (old.hostPlatform or {})
-        #         // {
-        #           useLLVM = true;
-        #           linker = "lld";
-        #         };
-        #       buildPlatform =
-        #         (old.buildPlatform or {})
-        #         // {
-        #           useLLVM = true;
-        #           linker = "lld";
-        #         };
-        #       targetPlatform =
-        #         (old.targetPlatform or {})
-        #         // {
-        #           useLLVM = true;
-        #           linker = "lld";
-        #         };
-        #     })
-        #   )
-        #   (pkgs.llvmPackages.clangUseLLVM.override {
-        #     inherit (pkgs.llvmPackages) bintools;
-        #   });
-        # # targetPackages = {
-        # #   stdenv = libcxxStdenv;
-        # # };
-        # ghc = (pkgs.haskell.compiler.ghc9122.override ({
-        #     useLLVM = true;
-        #   }
-        #   // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
-        #     # inherit targetPackages;
-        #     stdenv = pkgs.llvmPackages.libcxxStdenv;
-        #     # pkgsHostTarget =
-        #     #   pkgs.pkgsHostTarget
-        #     #   // {
-        #     #     inherit targetPackages;
-        #     #   };
-        #   })).overrideAttrs (old:
-        #   pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
-        #     # preConfigure =
-        #     #   (old.preConfigure or "")
-        #     #   + ''
-        #     #     export CLANG=${libcxxStdenv.cc}/bin/clang
-        #     #   '';
-        #     hardeningDisable = (old.hardeningDisable or []) ++ ["fortify"];
-        #     hadrianFlags = (old.hadrianFlags or []) ++ ["-j"];
-        #   });
-        # haskellPackages = pkgs.callPackage "${inputs.nixpkgs}/pkgs/development/haskell-modules" {
-        #   inherit ghc;
-        #   haskellLib = pkgs.haskell.lib.compose;
-        #   buildHaskellPackages = haskellPackages;
-        #   stdenv =
-        #     if pkgs.stdenv.isLinux
-        #     then pkgs.llvmPackages.libcxxStdenv
-        #     else pkgs.stdenv;
-        #   compilerConfig = pkgs.callPackage "${inputs.nixpkgs}/pkgs/development/haskell-modules/configuration-ghc-9.12.x.nix" {
-        #     haskellLib = pkgs.haskell.lib.compose;
-        #   };
-        # };
-        ghc = pkgs.haskell.compiler.ghc9122;
-        autofdo = pkgs.stdenv.mkDerivation {
-          name = "autofdo";
-          version = "0.30.1";
-          src = pkgs.fetchFromGitHub {
-            owner = "google";
-            repo = "autofdo";
-            rev = "d4daf249aad2531ac3c96d2a3c46cb75c00bfcb2";
-            sha256 = "sha256-HCT8LPu48Vd/CS+G53vPk7tDQAmd7zANtcItHaniYnA=";
-            fetchSubmodules = true;
-          };
-          buildInputs = with pkgs; [libunwind gflags openssl openssl.dev elfutils zstd.dev zstd protobufc protobufc.dev elfutils.dev];
-          nativeBuildInputs = with pkgs; [protobuf_29 cmake clang git pkg-config ninja autoPatchelfHook];
-          cmakeFlags = [
-            "-DENABLE_TOOL=LLVM"
-            "-DENABLE_TOOL=GCOV"
-            "-DCMAKE_C_COMPILER=clang"
-            "-DCMAKE_CXX_COMPILER=clang++"
-            "-DCMAKE_BUILD_TYPE=Release"
-            "-DBUILD_SHARED=On"
-            "-DCMAKE_POLICY_VERSION_MINIMUM=3.10"
-          ];
-
-          postInstall = ''
-            ls -l
-            ls -l bin/
-            mkdir -p $out/bin
-            install -m755 *_gcov $out/bin/
-            ldd create_gcov
-            install -m755 profile_merger $out/bin/profile_merger
-            install -m644 libperf_proto.a $out/lib/libperf_proto.a
-            install -m644 libperf_proto.so $out/lib/libperf_proto.so
-            install -m644 third_party/glog/libglog.so.1 $out/lib/libglog.so.1
-          '';
-
-          fixupPhase = ''
-            addAutoPatchelfSearchPath $out/lib/
-            autoPatchelf $out/bin/*
-          '';
-        };
+        ghc = pkgs.haskell.compiler.ghc9141;
       in {
         _module.args.pkgs = import inputs.nixpkgs {
           inherit system;
-          # config.replaceStdenv = {pkgs}:
-          #   if pkgs.stdenv.hostPlatform.isLinux
-          #   then pkgs.llvmPackages.libcxxStdenv
-          #   else pkgs.stdenv;
           # overlays = [
-          #   (final: prev:
-          #     prev.lib.optionalAttrs prev.stdenv.isLinux rec {
-          #       python3 = prev.python3.override {
-          #         packageOverrides = pyfinal: pyprev: {
-          #           pycparser = pyprev.pycparser.overrideAttrs (old: {
-          #             unittestCheckPhase = "true";
-          #           });
-          #           sphinx = pyprev.sphinx.overrideAttrs (old: {
-          #             pytestCheckPhase = "true";
-          #             unittestCheckPhase = "true";
-          #             pythonImportsCheckPhase = "true";
-          #           });
-          #         };
-          #       };
-          #       python3Packages = python3.pkgs;
-          #       sphinx = python3Packages.sphinx;
-          #     })
+          #   (final: prev: {
+          #     gitMinimal = prev.gitMinimal.overrideAttrs {doInstallCheck = false;};
+          #     git = prev.git.overrideAttrs {doInstallCheck = false;};
+          #     mypy = prev.mypy.overrideAttrs {doCheck = false;};
+          #   })
           # ];
         };
-        haskellProjects.ghc912 = {
+        haskellProjects.ghc914 = {
           defaults.packages = {}; # Disable scanning for local package
           devShell.enable = false; # Disable devShells
           autoWire = []; # Don't wire any flake outputs
 
-          basePackages = pkgs.haskell.packages.ghc9122.extend (final: prev: {
-            Cabal = prev.Cabal_3_14_2_0;
-            Cabal-syntax = prev.Cabal-syntax_3_14_2_0;
-            stylish-haskell = prev.stylish-haskell_0_15_0_1;
-            th-desugar = prev.th-desugar_1_18;
+          basePackages = pkgs.haskell.packages.ghc9141.extend (final: prev: {
+            Cabal = null;
+            Cabal-syntax = null;
+            # stylish-haskell = prev.stylish-haskell_0_15_0_1;
+            # th-desugar = prev.th-desugar_1_18;
           });
 
           packages = let
-            hls-src = pkgs.applyPatches {
-              src = pkgs.fetchFromGitHub {
-                owner = "haskell";
-                repo = "haskell-language-server";
-                rev = "76b5fbc5fdd551c729959e9434e895d388e23ad6";
-                sha256 = "sha256-KdEHSAn8NRK1tiDvgoUm8ZObz91WuNz7/OJj9qsZfhs=";
-              };
-              patches = [
-                ./inlay-hints-local-binding.patch
-                ./package-import-inlay-hints.patch
-              ];
-            };
-            hie-bios = pkgs.fetchFromGitHub {
-              owner = "haskell";
-              repo = "hie-bios";
-              rev = "1383519eabf349c300ca53b9efde76eaa36aa481";
-              sha256 = "sha256-G6H0VFjpqm3xwOeRT78+FBfMbRjfgA97u1WYBTk/bvU=";
-            };
-            cabal-install-parsers = pkgs.fetchFromGitHub {
-              owner = "haskell-ci";
-              repo = "haskell-ci";
-              rev = "5bb403c3325ebae8f4d02eaa3d93a6f91f1c217d";
-              sha256 = "sha256-XJ7/aEM+3uFV7MYEXJxVuWSsSzV8XkqyB0EtxJ/JdMc=";
-            };
-            # accelerate-llvm = pkgs.applyPatches {
-            #   name = "accelerate-llvm-src";
-            #   src = pkgs.fetchFromGitHub {
-            #     owner = "acceleratehs";
-            #     repo = "accelerate-llvm";
-            #     rev = "eb544e52e66509314c5efe9f9765c5e42d00c5a4";
-            #     sha256 = "sha256-EXMfVFFUGAlwo3+E5krJIid8lMb5B2bGD0zRi+Jq9u4=";
-            #   };
-            #   patches = [./accelerate-llvm-fix.patch];
-            # };
-            # accelerate = pkgs.fetchFromGitHub {
-            #   owner = "acceleratehs";
-            #   repo = "accelerate";
-            #   rev = "bca75e0aac05630009cb315796ee1a28b4af15d4";
-            #   sha256 = "sha256-yelMOEUpz4W1FQ/sV8pP85sjicMQoS7P2I9rvAZO+wc=";
-            # };
-            # accelerate-llvm-native = pkgs.runCommand "prep-accelerate-llvm-source" {} ''
-            #   mkdir -p $out
-            #   cp -rL ${accelerate-llvm}/accelerate-llvm-native/ $out
-            # '';
-            # accelerate-io-vector = pkgs.runCommand "prep-accelerate-io-vector-source" {} ''
-            #   mkdir -p $out
-            #   cp -rL ${accelerate-io}/accelerate-io-vector/ $out
-            # '';
+            hls-src = "${inputs.haskell-language-server}";
             singletons-src = pkgs.fetchFromGitHub {
               owner = "goldfirere";
               repo = "singletons";
-              rev = "singletons-th-base-3.5";
-              sha256 = "sha256-A24i/wzVTr7WmnNXJUdo2EPIOc2xm7WWLpARzkZdvj0=";
+              rev = "1572fce1260c8105e01eb73d0ebfebfde57a1c37";
+              sha256 = "sha256-Rz7harX9lhhCGmBpZttYuMqJWKuN+Lif9dz5MyPwLTA=";
+            };
+            fourmolu = pkgs.fetchFromGitHub {
+              owner = "fourmolu";
+              repo = "fourmolu";
+              rev = "ba514ee41e56f461efae27051d8c8f877bd75a86";
+              sha256 = "sha256-F3oLhWMA6WVCLKaD0pZTiwcUrn81kT+M6rbU1uvKRds=";
+            };
+            lsp = pkgs.fetchFromGitHub {
+              owner = "haskell";
+              repo = "lsp";
+              rev = "c9a2cad9eaa9fe2c5804e56c24b6d2804dd9fb76";
+              sha256 = "sha256-A+bQtWbLmBmjMOwy2lCq3gIfd+TY9XqwL0yALMkfSvM=";
             };
           in {
             singletons.source = "${singletons-src}/singletons";
             singletons-th.source = "${singletons-src}/singletons-th";
             singletons-base.source = "${singletons-src}/singletons-base";
             singletons-base-code-generator.source = "${singletons-src}/singletons-base-code-generator";
-            # th-desugar.source = "1.18";
-            cabal-fmt.source = pkgs.fetchFromGitHub {
-              owner = "phadej";
-              repo = "cabal-fmt";
-              rev = "ecdbe8925ceeaf3a4c1c123f20d198e3376e3b6a";
-              sha256 = "sha256-0S777PiZabqmXmYkTbDXZJ+Z1/SLV2fRHyvviwmqxbk=";
-            };
-            cabal-install-parsers.source = "${cabal-install-parsers}/cabal-install-parsers";
-            tree-diff.source = pkgs.fetchFromGitHub {
-              owner = "haskellari";
-              repo = "tree-diff";
-              rev = "83974f62eb1e9ac64b4eaca76a3e0c9c02066160";
-              sha256 = "sha256-b2q5nsBZvujDnMK8fglW7ijbo5tbJud91OHDDxjqaAQ=";
-            };
+            th-desugar.source = "1.19";
+            # data-default.source = pkgs.fetchgit {
+            #   url = "https://codeberg.org/mauke/data-default.git";
+            #   rev = "001b203d5e84cd7748d7a8a306e2dba0701d29b2";
+            #   hash = "sha256-kA7gBYjUdA4418rY9RaQK0Ny/+YwYSTadDbdXGH+1Iw=";
+            # };
+            # cabal-fmt.source = pkgs.fetchFromGitHub {
+            #   owner = "phadej";
+            #   repo = "cabal-fmt";
+            #   rev = "ecdbe8925ceeaf3a4c1c123f20d198e3376e3b6a";
+            #   sha256 = "sha256-0S777PiZabqmXmYkTbDXZJ+Z1/SLV2fRHyvviwmqxbk=";
+            # };
             haskell-language-server.source = hls-src;
             ghcide.source = "${hls-src}/ghcide";
             hls-test-utils.source = "${hls-src}/hls-test-utils";
             hls-graph.source = "${hls-src}/hls-graph";
             hls-plugin-api.source = "${hls-src}/hls-plugin-api";
-            hie-bios.source = hie-bios;
-            hiedb.source = pkgs.fetchFromGitHub {
-              owner = "wz1000";
-              repo = "HieDb";
-              rev = "524bb3c2e4f00269591760a83f90405a8f7e9fc9";
-              sha256 = "sha256-IOWPipoIKGOitV02FuyjSQxE5BwUmSrd8ImsL/djlVY=";
-            };
-            # accelerate.source = accelerate;
-            # accelerate-llvm.source = "${accelerate-llvm}/accelerate-llvm";
-            # accelerate-llvm-native.source = "${accelerate-llvm-native}/accelerate-llvm-native";
-            # llvm-hs.source = pkgs.applyPatches {
-            #   name = "llvm-hs";
-            #   src = "${inputs.llvm-hs}/llvm-hs";
-            #   patches = [./llvm-hs-fix.patch];
-            # };
-            # llvm-hs-pure.source = "${inputs.llvm-hs}/llvm-hs-pure";
-            # accelerate-io-vector.source = "${accelerate-io-vector}/accelerate-io-vector";
-            retrie.source = pkgs.applyPatches {
-              name = "retrie";
-              src = pkgs.fetchFromGitHub {
-                owner = "wz1000";
-                repo = "retrie";
-                rev = "wip/ghc-9.10";
-                sha256 = "sha256-xSH+B47ralaR4WvaoOpvXwlKdjXcneT5AMxaIjewl88=";
-              };
-              patches = [./retrie.patch];
-            };
-            # cabal-hoogle.source = pkgs.fetchFromGitHub {
-            #   owner = "cassandracomar";
-            #   repo = "cabal-hoogle";
-            #   rev = "c5c12325f2713aa3856cf7b86bc05064484d3c26";
-            #   sha256 = "sha256-grGuPu1F+Xl2OiYQOfZp7BQR9Kv/vvh+xpnfZdFkhpE=";
-            # };
-            stylish-haskell.source = "0.15.1.0";
-            unordered-containers.source = pkgs.fetchFromGitHub {
-              owner = "haskell-unordered-containers";
-              repo = "unordered-containers";
-              rev = "213c64a1d2b7f75a5b2ae42576b77fc544b1160e";
-              sha256 = "sha256-wNBESnp/yyMEqOii8rckB6n6XWq4Wpke2ncoHmOKbyw=";
+            ghc-lib-parser.source = "9.14.1.20251220";
+            ghc-lib-parser-ex.source = "9.14.1.20251220";
+            ghc-exactprint.source = "1.14.0.0";
+            algebraic-graphs.source = "0.8";
+            cabal-gild.source = "1.8.4.1";
+            fourmolu.source = fourmolu;
+            hiedb.source = "0.8.0.0";
+            lsp.source = "${lsp}/lsp";
+            lsp-types.source = "${lsp}/lsp-types";
+            lsp-test.source = "${lsp}/lsp-test";
+            hlint.source = pkgs.fetchFromGitHub {
+              owner = "ndmitchell";
+              repo = "hlint";
+              rev = "ghc-9.14.1";
+              sha256 = "sha256-eP2usTJ2mzgT+V8VEeNn4Yu1Ba4utz5fkOonGcezy0g=";
             };
           };
 
           settings = {
             # singletons-base-code-generator.broken = false;
-            cabal-fmt.jailbreak = true;
+            # cabal-fmt.jailbreak = true;
             cabal-install-parsers.jailbreak = true;
+            cabal-install-solver.jailbreak = true;
             statistics.jailbreak = true;
             lsp-types.jailbreak = true;
             lsp-test.jailbreak = true;
@@ -314,6 +116,83 @@
             retrie.jailbreak = true;
             data-clist.jailbreak = true;
             hw-prim.jailbreak = true;
+            ghc-trace-events.jailbreak = true;
+            regex-base.jailbreak = true;
+            parallel.jailbreak = true;
+            some.jailbreak = true;
+            tagged.jailbreak = true;
+            indexed-traversable.jailbreak = true;
+            sop-core.jailbreak = true;
+            hie-compat.jailbreak = true;
+            assoc.jailbreak = true;
+            generically.jailbreak = true;
+            inspection-testing.jailbreak = true;
+            regex-pcre-builtin.jailbreak = true;
+            boring.jailbreak = true;
+            dec.jailbreak = true;
+            singleton-bool.jailbreak = true;
+            optics-core.jailbreak = true;
+            microlens-th.jailbreak = true;
+            test-framework.jailbreak = true;
+            finite-typelits.jailbreak = true;
+            wherefrom-compat.jailbreak = true;
+            integer-conversion.jailbreak = true;
+            blaze-markup.jailbreak = true;
+            generic-deriving.jailbreak = true;
+            th-expand-syns.jailbreak = true;
+            ChasingBottoms.jailbreak = true;
+            th-compat.jailbreak = true;
+            deriving-compat.jailbreak = true;
+            blaze-html.jailbreak = true;
+            OneTuple.jailbreak = true;
+            async.jailbreak = true;
+            data-fix.jailbreak = true;
+            uuid-types.jailbreak = true;
+            ordered-containers.jailbreak = true;
+            these.jailbreak = true;
+            time-compat.jailbreak = true;
+            text-short.jailbreak = true;
+            th-orphans.jailbreak = true;
+            th-desugar.jailbreak = true;
+            lukko.jailbreak = true;
+            lifted-async.jailbreak = true;
+            HTTP.jailbreak = true;
+            bifunctors.jailbreak = true;
+            tasty-hspec.jailbreak = true;
+            scientific.jailbreak = true;
+            lucid.jailbreak = true;
+            hedgehog.jailbreak = true;
+            megaparsec.jailbreak = true;
+            co-log-core.jailbreak = true;
+            tasty-hedgehog.jailbreak = true;
+            falsify.jailbreak = true;
+            unordered-containers.jailbreak = true;
+            attoparsec.jailbreak = true;
+            quickcheck-instances.jailbreak = true;
+            invariant.jailbreak = true;
+            config-ini.jailbreak = true;
+            string-interpolate.jailbreak = true;
+            text-show.jailbreak = true;
+            text-iso8601.jailbreak = true;
+            indexed-traversable-instances.jailbreak = true;
+            brick.jailbreak = true;
+            binary-orphans.jailbreak = true;
+            semialign.jailbreak = true;
+            algebraic-graphs.jailbreak = true;
+            aeson.jailbreak = true;
+            lens.jailbreak = true;
+            rebase.jailbreak = true;
+            deferred-folds.jailbreak = true;
+            cborg.jailbreak = true;
+            microstache.jailbreak = true;
+            monoidal-containers.jailbreak = true;
+            binary-instances.jailbreak = true;
+            constraints-extras.jailbreak = true;
+            dependent-map.jailbreak = true;
+            serialise.jailbreak = true;
+            hiedb.jailbreak = true;
+            hie-bios.jailbreak = true;
+            lsp.jailbreak = true;
 
             cabal-install-parsers.check = false;
             singletons-base.check = false;
@@ -326,45 +205,63 @@
             hedgehog.check = false;
             fast-logger.check = false;
             tls.check = false;
+            inspection-testing.check = false;
+            call-stack.check = false;
+            integer-logarithms.check = false;
+            doctest.check = false;
+            text-show.check = false;
+            enummapset.check = false;
+            generic-lens.check = false;
+            cabal-add.check = false;
+            mono-traversable.check = false;
+            regex-tdfa.check = false;
+            # ghcide.check = false;
+            hls-plugin-api.check = false;
+            HTTP.check = false;
+            lsp-test.check = false;
 
-            # cabal-hoogle = {self, ...}: {
-            #   broken = false;
-            #   check = false;
-            #   jailbreak = true;
-            #   extraBuildDepends = [self.cabal-install];
-            #   custom = drv:
-            #     drv.override {
-            #       inherit (self) cabal-install;
-            #     };
-            # };
-
-            doctest-parallel.custom = drv:
+            fourmolu = {self, ...}: {
+              jailbreak = true;
+              check = false;
+              custom = drv: (drv.override {
+                Cabal-syntax = null;
+              });
+            };
+            cabal-install = {self, ...}: {
+              jailbreak = true;
+              custom = drv:
+                drv.override {
+                  Cabal = null;
+                  Cabal-syntax = null;
+                };
+            };
+            doctest-parallel = {self, ...}: {
+              # jailbreak = true;
+              # check = false;
+              custom = drv: (drv.override {
+                Cabal = null;
+              });
+            };
+            serialise.custom = drv:
               drv.overrideAttrs (old: {
                 patches = null;
               });
-
-            hls-plugin-api = {
-              extraBuildTools = [pkgs.git];
-              jailbreak = true;
-            };
-            ghcide.jailbreak = true;
-
             haskell-language-server = {self, ...}: {
               cabalFlags = {
                 retrie = false;
                 floskell = false;
-                ormolu = true;
+                ormolu = false;
+                fourmolu = true;
                 stylishhaskell = false;
-                hlint = true;
+                hlint = false;
                 semanticTokens = true;
                 stan = false;
                 ignore-plugins-ghc-bounds = true;
-                splice = true;
+                splice = false;
               };
-              extraTestToolDepends = with pkgs; [git self.cabal-fmt self.cabal-install];
-              extraBuildDepends = with self; [hlint apply-refact ghc-lib-parser-ex refact cabal-add];
-              extraSetupDepends = [pkgs.pkg-config];
               staticLibraries = false;
+              extraTestToolDepends = with pkgs; [git config.haskellProjects.ghc914.outputs.finalPackages.cabal-fmt];
+              extraLibraries = with self; [fourmolu];
               custom = drv:
                 pkgs.haskell.lib.compose.overrideCabal (old: {
                   postInstall =
@@ -377,106 +274,40 @@
                       find dist/build -name "*.so" -exec mv {} $out/lib/ \;
                     '');
                 })
-                ((drv.override {stylish-haskell = pkgs.hello;}).overrideAttrs (old: {
+                (drv.overrideAttrs (old: {
+                  patches = [./hls-9.14.patch];
                   nativeBuildInputs =
                     (old.nativeBuildInputs or [])
                     ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [pkgs.autoPatchelfHook];
                 }));
-              jailbreak = true;
               check = false;
             };
-            # accelerate = {self, ...}: {
-            #   cabalFlags = {
-            #     # nofib = true;
-            #     # debug = true;
-            #     bounds-checks = false;
-            #   };
-            #   extraBuildTools = with self; with pkgs; [cmake];
-            #   extraPkgconfigDepends = with pkgs; [freetype glfw3 capstone zstd tbb pkgs.llvmPackages_16.libllvm hello];
-            #   extraBuildDepends = with self; [tasty-expected-failure tasty-hedgehog tasty-hunit tasty-rerun];
-            #   patches = [./accelerate-fix.patch];
-            #   check = false;
-            #   custom = drv:
-            #     drv.overrideAttrs (old: {
-            #       NIX_ENFORCE_NO_NATIVE = false;
-            #       NIX_CFLAGS_COMPILE =
-            #         (old.NIX_CFLAGS_COMPILE or "")
-            #         + toString (
-            #           []
-            #           ++ pkgs.lib.optional (pkgs.llvmPackages_16.libcxxStdenv.cc.isClang
-            #             && pkgs.llvmPackages_16.libcxxStdenv.hostPlatform.isDarwin) " -fno-lto"
-            #         );
-            #     });
-            # };
-            # accelerate-llvm = {
-            #   extraPkgconfigDepends = [pkgs.zlib];
-            #   extraBuildTools = with pkgs.llvmPackages_16; [libllvm];
-            #   check = false;
-            # };
-            # accelerate-llvm-native = {
-            #   extraPkgconfigDepends = with pkgs.llvmPackages_16; [pkgs.zlib libcxx];
-            #   extraBuildTools = with pkgs.llvmPackages_16; [libllvm bintools pkgs.which];
-            #   custom = drv:
-            #     drv.overrideAttrs (old: {
-            #       preCheck = ''
-            #         export HOME=$(pwd)
-            #         export LD=clang
-            #       '';
-            #     });
-            #   check = false;
-            # };
-            # llvm-hs = {self, ...}: {
-            #   extraBuildTools = with pkgs.llvmPackages_16; [self.hsc2hs libllvm.dev];
-            #   extraPkgconfigDepends = with pkgs; [zlib xml2];
-            #   extraLibraries = with pkgs.llvmPackages_16; [libllvm.lib];
-            #   extraConfigureFlags = with pkgs.llvmPackages_16; [
-            #     "--ghc-option=-pgmotool=${libllvm}/bin/llvm-otool"
-            #     "--ghc-option=-pgminstall_name_tool=${libllvm}/bin/llvm-install-name-tool"
-            #   ];
-            # };
           };
         };
         haskellProjects.default = {
-          basePackages = config.haskellProjects.ghc912.outputs.finalPackages;
+          basePackages = config.haskellProjects.ghc914.outputs.finalPackages;
           projectRoot = ./.;
 
           settings = {
             text-show.extraConfigureFlags = ["--ghc-options=-fexpose-all-unfoldings"];
-            # lens-accelerate = {
-            #   broken = false;
-            #   jailbreak = true;
-            # };
-            # sudoku = {self, ...}: {
-            #   extraLibraries = [self.containers_0_8];
-            #   custom = drv:
-            #     pkgs.haskell.lib.compose.allowInconsistentDependencies (drv.override {
-            #       containers = self.containers_0_8;
-            #     });
-            # };
           };
 
           devShell = {
             hlsCheck.enable = pkgs.stdenv.isDarwin;
-            hoogle = true;
+            hoogle = false;
             tools = hs: {
               inherit
-                (config.haskellProjects.ghc912.outputs.finalPackages)
+                (config.haskellProjects.ghc914.outputs.finalPackages)
                 cabal-install
+                haskell-language-server
+                graphviz
                 fourmolu
                 hlint
                 # cabal-hoogle
-                stylish-haskell
+                # stylish-haskell
                 cabal-gild
                 cabal-fmt
-                haskell-language-server
                 ;
-              # inherit (pkgs.llvmPackages) bintools libllvm llvm clangUseLLVM;
-              # inherit (pkgs.llvmPackages.libllvm) lib dev;
-              inherit (pkgs.stdenv) cc;
-              inherit (pkgs.stdenv.cc) bintools;
-              inherit (pkgs) cmake;
-              # inherit autofdo;
-              graphviz = inputs.nixpkgs.legacyPackages.${system}.graphviz;
             };
             mkShellArgs = {
               # packages = with pkgs.llvmPackages; [libllvm libllvm.dev libllvm.lib llvm clangUseLLVM];
@@ -487,13 +318,12 @@
           };
         };
 
-        packages.ghc912 = ghc;
+        packages.ghc914 = ghc;
         # packages.llvm-hs = config.haskellProjects.ghc912.outputs.finalPackages.llvm-hs;
         packages.stdenv = pkgs.stdenv;
         packages.llvm = pkgs.llvmPackages.llvm;
         # packages.libcxxStdenv = libcxxStdenv;
-        packages.autofdo = autofdo;
-        packages.vector = config.haskellProjects.ghc912.outputs.finalPackages.vector;
+        packages.vector = config.haskellProjects.ghc914.outputs.finalPackages.vector;
 
         packages.default = self'.packages.sudoku;
         formatter = inputs.nixpkgs.legacyPackages.${system}.alejandra;

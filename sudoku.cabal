@@ -74,9 +74,6 @@ library
                     , Sudoku.Grid
                     , Sudoku.Tuples
                     , Sudoku.Simplifiers
-                    -- , Sudoku.Accelerate.Summaries
-                    -- , Sudoku.Accelerate.Run
-                    -- , Sudoku.Accelerate.Cell
     other-modules:    Data.BitSet
                     , Data.BitMap
                     , Data.Utils
@@ -125,13 +122,8 @@ library
                     , hashable
                     , text
                     , text-show
-                    -- , accelerate
-                    -- , accelerate-llvm
-                    -- , accelerate-llvm-native
                     , template-haskell
                     , quote-quot
-                    -- , lens-accelerate
-                    -- , accelerate-io-vector
 
     -- Directories containing source files.
     hs-source-dirs:   src
@@ -160,9 +152,6 @@ executable sudoku
     build-depends:    base >=4.20.0.0
                     , sudoku
                     , optparse-applicative
-                    -- , accelerate
-                    -- , accelerate-llvm
-                    -- , accelerate-llvm-native
     -- build-tool-depends: proto-lens-protoc:proto-lens-protoc
 
     -- Directories containing source files.

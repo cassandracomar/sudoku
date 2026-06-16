@@ -1,2 +1,5 @@
-[*.hs]
-indent = 4
+﻿; -*- coding: utf-8-unix -*-
+charset = utf-8-unix
+# [*.hs]
+# indent_style = space
+# indent_size = 4
