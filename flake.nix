@@ -310,7 +310,8 @@
                 ;
             };
             mkShellArgs = {
-              # packages = with pkgs.llvmPackages; [libllvm libllvm.dev libllvm.lib llvm clangUseLLVM];
+              nativeBuildInputs = with pkgs; [pkg-config];
+              packages = with pkgs; [libz libz.dev];
               # shellHook = ''
               #   export LD="${pkgs.llvmPackages_16.libcxxStdenv.cc}/bin/clang"
               # '';

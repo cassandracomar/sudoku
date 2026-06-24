@@ -84,7 +84,7 @@ digitPartitions = iconstantly $ ifolding (\(loc, cell) -> Just (loc, fold $ digi
 
 cellUpdateFromPartitions ::
     (Ord a, Enum a, Bounded a) =>
-    Lens' s [CommonPossibilities a] -> CellPos -> RegionSummaries s -> A.BS.BitSet a
+    Lens' s [CommonPossibilities a] -> CellPos -> RegionSummaries V.Vector s -> A.BS.BitSet a
 cellUpdateFromPartitions sel pos summs =
     foldMapByOf
         (folded . sharedPossibilities)
@@ -109,24 +109,27 @@ mergePartitionsAcross ::
     Lens' s [CommonPossibilities a]
     -> RegionIndicator
     -> S.Set (CommonPossibilities a)
-    -> RegionSummaries s
-    -> RegionSummaries s
+    -> RegionSummaries V.Vector s
+    -> RegionSummaries V.Vector s
 mergePartitionsAcross sel ri kts = ix ri . byRegion %~ V.map (partitionMerge sel kts)
 
 mergePartitionsInSummary ::
     (Ord a, TextShow a) =>
-    Lens' s [CommonPossibilities a] -> S.Set (CommonPossibilities a) -> RegionSummaries s -> RegionSummaries s
+    Lens' s [CommonPossibilities a]
+    -> S.Set (CommonPossibilities a)
+    -> RegionSummaries V.Vector s
+    -> RegionSummaries V.Vector s
 mergePartitionsInSummary sel kts = mergePartitionsAcross sel Row kts . mergePartitionsAcross sel Column kts . mergePartitionsAcross sel Box kts
 
 calculateNewTuplesAcross ::
     (Ord a, Show a) =>
-    Lens' s [CommonPossibilities a] -> RegionIndicator -> RegionSummaries s -> S.Set (CommonPossibilities a)
+    Lens' s [CommonPossibilities a] -> RegionIndicator -> RegionSummaries V.Vector s -> S.Set (CommonPossibilities a)
 calculateNewTuplesAcross sel ri = foldMapOf (ix ri . byRegion . folded . sel) S.fromList
 
 applyPartitions ::
     forall s a.
     (VU.Unbox a, Enum a, Bounded a, Eq a, Ord a, Show a) =>
-    Lens' s [CommonPossibilities a] -> Lens' (Grid a) (VU.Vector (Cell a)) -> RegionSummaries s -> Grid a -> Grid a
+    Lens' s [CommonPossibilities a] -> Lens' (Grid a) (VU.Vector (Cell a)) -> RegionSummaries V.Vector s -> Grid a -> Grid a
 applyPartitions l sel summs g = g & knownTuples .~ newTuples & applySummary' mkUpdate sel summs
   where
     kts = g ^. knownTuples
@@ -394,7 +397,6 @@ simplifyFromTupleOf g cp = cleanAll & knownTuples %~ S.insert cp
     poss = cp ^. sharedPossibilities
     notInTuple i = notElemOf (commonCells . folded . _1) i cp
     inTuple i = elemOf (commonCells . folded . _1) i cp
-    locs :: S.Set CellPos
     locs = setOf (commonCells . folded . _1) cp
     intersectingInds l' = setOf (runIndexedTraversal l' . indices (`S.member` locs) . asIndex) g
     intersecting = wholeGridBySet ^.. folded . filtered ((locs ==) . intersectingInds)

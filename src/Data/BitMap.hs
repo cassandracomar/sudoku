@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE StandaloneDeriving #-}
@@ -15,32 +16,35 @@ import Control.Lens (
     IndexedFold,
     IxValue,
     Ixed (..),
-    Lens,
-    Lens',
     foldMapOf,
     folded,
     foldlMOf,
     ifoldlMOf,
     ifoldring,
     lens,
+    makeLenses,
     makePrisms,
     view,
     _1,
  )
 import Control.Monad.ST (runST)
 import Data.Coerce (coerce)
+import Data.Finite
 import Data.Functor (($>))
-import Data.Kind (Type)
+import Data.Kind (Constraint, Type)
 import Data.Monoid (Sum (..))
+import Data.Ord.Singletons (SOrd)
+import Data.Singletons.Base.Enum (PBounded (..), SEnum (sFromEnum))
 import Data.Utils ((>>>>))
 import Data.Vector.Unboxed (As, IsoUnbox (..))
 import Data.Word (Word16)
 import GHC.Generics (Generic)
-import GHC.TypeLits (Nat, type (+))
-import GHC.TypeLits.Singletons (KnownNat)
-import Prelude.Singletons (PBounded (..), PEnum (..))
+import GHC.TypeLits (Nat, type (+), type (<=))
+import GHC.TypeLits.Singletons
+import Prelude.Singletons (PEnum (FromEnum), SBounded, SingKind (Demote), data FromSing)
 import TextShow (TextShow (showbList, showbPrec), showbParen)
-import Prelude hiding (foldl, foldl', foldr)
+import Unsafe.Coerce (unsafeCoerce)
+import Prelude hiding (foldl, foldl', foldr, lookup)
 
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as MVG
@@ -53,7 +57,8 @@ import GHC.Exts qualified as Exts
 
 type BucketCount k = FromEnum (MaxBound @k) + 1
 
-type Bucketed k v = (VU.Unbox v, Enum k, Bounded k, KnownNat (BucketCount k))
+type Bucketed k v =
+    (VU.Unbox v, Enum k, Bounded k, KnownNat (BucketCount k))
 
 -- | a fixed size map stored as an unboxed vector.
 data BitMap (k :: Type) (v :: Type) where
@@ -72,14 +77,7 @@ data BitMap (k :: Type) (v :: Type) where
 instance NFData (BitMap k v)
 
 makePrisms ''BitMap
-
-bitMap ::
-    forall k v1 v2.
-    (VU.Unbox v2) => Lens (BitMap k v1) (BitMap k v2) (VSU.Vector (BucketCount k) v1) (VSU.Vector (BucketCount k) v2)
-bitMap = lens _bitMap (\(BitMap _ ks) v2 -> BitMap v2 ks)
-
-keySet :: forall k v. Lens' (BitMap k v) (BS.BitSet k)
-keySet = lens _keySet (\(BitMap vs _) ks -> BitMap vs ks)
+makeLenses ''BitMap
 
 instance (Eq v, Bucketed k v) => Eq (BitMap k v) where
     (BitMap bm1 ks1) == (BitMap bm2 ks2) = ks1 == ks2 && bm1 == bm2
@@ -101,15 +99,15 @@ instance (TextShow k, TextShow v, Bucketed k v) => TextShow (BitMap k v) where
 
 instance (Monoid v, Bucketed k v) => Semigroup (BitMap k v) where
     (<>) = mergeWith (<>)
-    {-# INLINE (<>) #-}
 
 instance (Monoid v, Bucketed k v) => Monoid (BitMap k v) where
     mempty = empty
-    {-# INLINE mempty #-}
 
 instance forall (n :: Nat) k v. (Bucketed k v, n ~ BucketCount k) => VU.IsoUnbox (BitMap k v) (VSU.Vector n v, BS.BitSet k) where
     toURepr (BitMap bm ks) = (bm, ks)
+    {-# INLINE toURepr #-}
     fromURepr (bm, ks) = BitMap bm ks
+    {-# INLINE fromURepr #-}
 
 newtype instance VU.MVector s (BitMap k v) = MV_BitMap (VU.MVector s (VSU.Vector (BucketCount k) v, BS.BitSet k))
 
@@ -126,6 +124,36 @@ deriving via
         (Bucketed k v) => VG.Vector VU.Vector (BitMap k v)
 
 instance (Bucketed k v) => VU.Unbox (BitMap k v)
+
+newtype Magic c r = Magic ((c) => r)
+
+unsafeWithDict :: forall (c :: Constraint) r. ((c) => r) -> r
+unsafeWithDict r =
+    let coerced_ = unsafeCoerce (Magic r :: Magic c r) :: () -> r
+    in coerced_ ()
+{-# INLINE unsafeWithDict #-}
+
+type BoundedAbove s (k :: s) = FromEnum k + 1 <= BucketCount (Demote s)
+
+-- just calls unsafeWithDict directly to avoid runtime overhead. this is safe for normal enums where min/max bounds are set properly, but we skip the bounds check.
+sBoundedAbove :: forall s (k :: s) r. (SEnum s, SBounded s, SOrd s) => Sing k -> ((BoundedAbove s k) => r) -> r
+sBoundedAbove _ r = unsafeWithDict @(BoundedAbove s k) r
+{-# INLINE sBoundedAbove #-}
+
+enumToFinite ::
+    forall k.
+    (SingKind k, SEnum k, SBounded k, SOrd k, KnownNat (BucketCount (Demote k))) =>
+    Demote k -> Finite (BucketCount (Demote k))
+enumToFinite (FromSing k) = withKnownNat d $ sBoundedAbove k (natToFinite (sFromEnum d))
+  where
+    d = sFromEnum k
+{-# INLINE enumToFinite #-}
+
+toKey ::
+    forall k.
+    (SingKind k, SEnum k, SBounded k, SOrd k, KnownNat (BucketCount (Demote k))) =>
+    Demote k -> Finite (BucketCount (Demote k))
+toKey k = enumToFinite k
 
 {-# INLINE [4] insertWith #-}
 insertWith :: forall k v. (Bucketed k v) => (v -> v -> v) -> k -> v -> BitMap k v -> BitMap k v
@@ -162,11 +190,11 @@ insertAllWith f (BitMap bm ks) vs = BitMap (bm `VSU.unsafeUpd` fmap (uncurry mer
         | BS.member k ks = (fromEnum k, (bm `VSU.unsafeIndex` fromEnum k) `f` v)
         | otherwise = (fromEnum k, v)
 
-get :: forall k v. (Bucketed k v) => k -> BitMap k v -> Maybe v
-get k bm@(BitMap _ ks)
+{-# INLINE lookup #-}
+lookup :: forall k v. (Bucketed k v) => k -> BitMap k v -> Maybe v
+lookup k bm@(BitMap _ ks)
     | BS.member k ks = Just (bm ! k)
     | otherwise = Nothing
-{-# INLINE get #-}
 
 -- | unsafe lookup function that reads the bucket for the given key without checking for validity. this can read uninitialized memory.
 {-# INLINE (!) #-}
@@ -175,9 +203,8 @@ get k bm@(BitMap _ ks)
 
 {-# INLINE (!?) #-}
 (!?) :: forall k v. (Bucketed k v) => BitMap k v -> k -> Maybe v
-(!?) = flip get
+(!?) = flip lookup
 
-{-# INLINE empty #-}
 empty :: forall k v. (Bucketed k v) => BitMap k v
 empty = BitMap (runST $ MVSU.unsafeNew @(BucketCount k) @_ @v >>= VSU.unsafeFreeze) BS.empty
 
@@ -279,7 +306,7 @@ bitMapOf :: forall k v s. (Bucketed k v) => IndexedFold k s v -> s -> BitMap k v
 bitMapOf l s = runST do
     b <- MVSU.unsafeNew
     (ks, b') <- ifoldlMOf l write (BS.empty, b) s
-    flip BitMap ks <$> VSU.unsafeFreeze b'
+    BitMap <$> VSU.unsafeFreeze b' <*> pure ks
   where
     write k (ks, b) v = MVSU.unsafeWrite b (fromEnum k) v $> (BS.insert k ks, b)
 

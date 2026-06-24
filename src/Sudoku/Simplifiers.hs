@@ -67,7 +67,12 @@ import TextShow (Builder, TextShow (showb), toLazyText, unlinesB)
 import Data.BitMap qualified as BM
 import Data.HashSet qualified as HS
 import Data.Text.Lazy.IO qualified as T
+import Data.Vector qualified as MV
+import Data.Vector qualified as V
+import Data.Vector.Generic qualified as VG
+import Data.Vector.Generic.Mutable qualified as MVG
 import Data.Vector.Unboxed qualified as VU
+import Data.Vector.Unboxed.Mutable qualified as MVU
 
 data SimplifierResult s a
     = Contradicted
@@ -92,11 +97,15 @@ class (VU.Unbox a, Enum a, Ord a, TextShow a, HasGrid s) => Simplifier f (s :: T
     -- | type family to determine the kind of `Monoid` we need for a particular simplifier
     type MonoidFor f a
 
+    type SummVec f :: Type -> Type
+
+    type SummMVec f :: Type -> Type -> Type
+
     -- | apply the monoidal `RegionSummaries` to the `Grid`
-    simplify :: f -> RegionSummaries (MonoidFor f a) -> s a -> s a
+    simplify :: f -> RegionSummaries (SummVec f) (MonoidFor f a) -> s a -> s a
 
     -- | describe the updates the simplifier performed in this step
-    explain :: (TextShow a) => f -> s a -> RegionSummaries (MonoidFor f a) -> [ExplainDesc a]
+    explain :: (TextShow a) => f -> s a -> RegionSummaries (SummVec f) (MonoidFor f a) -> [ExplainDesc a]
 
     -- | collect a monoidal summary for this step -- this summary will be collated into `RegionSummaries` and provided to `simplify`
     summarize :: f -> Fold (CellPos, Cell a) (AcrossRegion (MonoidFor f a))
@@ -105,7 +114,8 @@ class (VU.Unbox a, Enum a, Ord a, TextShow a, HasGrid s) => Simplifier f (s :: T
     simplifierName :: f -> Builder
 
     -- | post-process the collected `RegionSummaries` -- can be used to filter summaries, e.g. to only keep those of a certain size.
-    updateSummaries :: f -> s a -> RegionSummaries (MonoidFor f a) -> RegionSummaries (MonoidFor f a)
+    updateSummaries ::
+        f -> s a -> RegionSummaries (SummVec f) (MonoidFor f a) -> RegionSummaries (SummVec f) (MonoidFor f a)
     updateSummaries _ _ = id
     {-# INLINE updateSummaries #-}
 
@@ -156,7 +166,13 @@ instance {-# OVERLAPS #-} (PrintConstraint SimplifyKnowns s a, ValueConstraint a
     printStepImpl _ _ _ = return ()
 
 type SimplifierConstraint f (s :: Type -> Type) a =
-    (Simplifier f s a, Monoid (MonoidFor f a), ValueConstraint a, HasGrid s)
+    ( Simplifier f s a
+    , Monoid (MonoidFor f a)
+    , ValueConstraint a
+    , HasGrid s
+    , VG.Vector (SummVec f) (MonoidFor f a)
+    , MVG.MVector (SummMVec f) (MonoidFor f a)
+    )
 
 {- | Existential wrapper holding a simplifier. provides type-directed dispatch to the execution function for a simplifier along with a token
   to allow dispatch to other functions that need to know the type of the currently executing simplifier.
@@ -179,8 +195,10 @@ mkSimplify = Simplify <*> fullSimplifyStep
 {-# INLINE mkSimplify #-}
 
 collectSummaries ::
-    forall f (s :: Type -> Type) a. (SimplifierConstraint f s a) => f -> s a -> Summary (MonoidFor f a) a
-collectSummaries f = summarizeWithContradictions (gridLens . cells) (summarize @_ @s f)
+    forall f (s :: Type -> Type) a.
+    (SimplifierConstraint f s a) =>
+    f -> s a -> Summary (SummVec f) (MonoidFor f a) a
+collectSummaries f = summarizeWithContradictions @(SummMVec f) @(SummVec f) (gridLens . cells) (summarize @_ @s f)
 
 fullSimplifyStep :: forall f s a. (SimplifierConstraint f s a) => f -> s a -> SimplifierResult s a
 fullSimplifyStep f g
@@ -197,6 +215,8 @@ fullSimplifyStep f g
 
 instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyKnowns s a where
     type MonoidFor SimplifyKnowns a = Union (CellSet a)
+    type SummVec SimplifyKnowns = VU.Vector
+    type SummMVec SimplifyKnowns = MVU.MVector
 
     simplify _ = applySummary id updateFromKnowns gridLens
     {-# INLINE simplify #-}
@@ -208,6 +228,8 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyKnowns s a where
 
 instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyNakedSingles s a where
     type MonoidFor SimplifyNakedSingles a = Union (CellSet a)
+    type SummVec SimplifyNakedSingles = VU.Vector
+    type SummMVec SimplifyNakedSingles = MVU.MVector
 
     simplify _ = applySummary id updateFromNakedSingles gridLens
     {-# INLINE simplify #-}
@@ -219,6 +241,8 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyNakedSingles s a w
 
 instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a where
     type MonoidFor SimplifyHiddenSingles a = BM.BitMap a (Sum Word16)
+    type SummVec SimplifyHiddenSingles = VU.Vector
+    type SummMVec SimplifyHiddenSingles = MVU.MVector
     updateSummaries _ _ = filterSummariesByCount 1
     {-# INLINE updateSummaries #-}
 
@@ -232,6 +256,8 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a 
 
 instance (ValueConstraint a) => Simplifier SimplifyPointing Grid a where
     type MonoidFor SimplifyPointing a = LocationAlignment a
+    type SummVec SimplifyPointing = V.Vector
+    type SummMVec SimplifyPointing = MV.MVector
     simplify _ = simplifyFromDigitsAligned gridLens
     {-# INLINE simplify #-}
     explain _ _ _ = [LookedForPointing]
@@ -241,6 +267,8 @@ instance (ValueConstraint a) => Simplifier SimplifyPointing Grid a where
 
 instance (ValueConstraint a) => Simplifier SimplifyCellTuples Grid a where
     type MonoidFor SimplifyCellTuples a = CellPartitions a
+    type SummVec SimplifyCellTuples = V.Vector
+    type SummMVec SimplifyCellTuples = MV.MVector
     updateSummaries _ g = mergePartitionsInSummary _CellPartitions (g ^. knownTuples)
     {-# INLINE updateSummaries #-}
     simplify _ _ = simplifyFromCellTuples
@@ -253,6 +281,8 @@ instance (ValueConstraint a) => Simplifier SimplifyCellTuples Grid a where
 
 instance (ValueConstraint a) => Simplifier SimplifyDigitTuples Grid a where
     type MonoidFor SimplifyDigitTuples a = DigitPartitions a
+    type SummVec SimplifyDigitTuples = V.Vector
+    type SummMVec SimplifyDigitTuples = MV.MVector
     updateSummaries _ g = mergePartitionsInSummary _DigitPartitions (g ^. knownTuples)
     {-# INLINE updateSummaries #-}
     simplify _ _ = simplifyFromDigitTuples

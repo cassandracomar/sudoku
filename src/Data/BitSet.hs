@@ -25,6 +25,7 @@ import Data.Bits
 import Data.Coerce (coerce)
 import GHC.Base (Type)
 import GHC.Generics
+import Language.Haskell.TH.Syntax (Lift)
 import Prelude hiding (foldl, foldl', foldr)
 
 import Data.List qualified as List
@@ -78,6 +79,8 @@ instance (Enum a, Bits c, Num c) => Exts.IsList (BitSet c (a :: Type)) where
     toList = toList
     {-# INLINE fromList #-}
     {-# INLINE toList #-}
+
+deriving instance (Lift c) => Lift (BitSet c a)
 
 -- | Is the bit set empty?
 {-# INLINE null #-}

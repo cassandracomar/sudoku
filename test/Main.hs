@@ -1,53 +1,36 @@
 {-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE TemplateHaskell #-}
 
 module Main (main) where
 
 import Control.Category ((>>>))
 import Control.Lens
 import Control.Monad ((>=>))
-import Control.Monad.IO.Class (MonadIO (liftIO))
-import Data.Array.Accelerate (Z (..), (:.) (..))
-import Data.Array.Accelerate qualified as A
 import Data.Default (Default (def))
-import Data.Word (Word16)
 import Paths_sudoku (getDataFileName)
-import Sudoku.Accelerate.Run (foldMat)
 import Sudoku.Cell (Digit)
-import Sudoku.Grid
-  ( Grid,
-  )
-import Sudoku.Simplifiers
-  ( HasSimplifierResult (contradictionsExplained),
+import Sudoku.Grid (Grid, isSolved)
+import Sudoku.Simplifiers (
+    HasSimplifierResult (contradictionDescs),
     SimplifyKnowns (SimplifyKnowns),
     fullSimplifyStep,
-  )
-import Sudoku.Solver (parseGrid, runSolver, solverCheckGridSolved)
+ )
+import Sudoku.Solver (parseGrid, runSolver)
 import Test.Tasty
 import Test.Tasty.HUnit (Assertion, assertBool, testCase)
 
 main :: IO ()
-main = defaultMain $ testGroup "Sudoku Tests" [fullSolverTests, simplifierTests]
+main = defaultMain $ testGroup "Sudoku Tests" [fullSolverTests]
 
 fullSolverTests :: TestTree
 fullSolverTests =
-  testGroup
-    "Full Solver Tests"
-    [ solverTest "basic" "test/data/test-basic.json",
-      solverTest "hard" "test/data/test-hard.json",
-      solverTest "expert" "test/data/test-expert.json",
-      solverTest "expert2" "test/data/test-expert2.json",
-      solverTest "diabolical" "test/data/test-diabolical.json"
-    ]
-
-simplifierTests :: TestTree
-simplifierTests = testGroup "Simplifier Tests" [testAcc]
-
-testAcc :: TestTree
-testAcc = testCase "acc.f" . liftIO $ print "m: " >> print m >> print (foldMat m)
-  where
-    m :: A.Array (Z :. Int :. Int) Word16
-    m = A.fromList (Z :. 3 :. 2) [0 ..]
+    testGroup
+        "Full Solver Tests"
+        [ solverTest "basic" "test/data/test-basic.json"
+        , solverTest "hard" "test/data/test-hard.json"
+        , solverTest "expert" "test/data/test-expert.json"
+        , solverTest "expert2" "test/data/test-expert2.json"
+        , solverTest "diabolical" "test/data/test-diabolical.json"
+        ]
 
 solverTest :: String -> FilePath -> TestTree
 solverTest name file = withResource (getDataFileName file >>= parseGrid) checkContradictions (solverTestCase name)
@@ -56,14 +39,14 @@ solverTestCase :: String -> IO (Grid Digit) -> TestTree
 solverTestCase name mg = testCase name $ mg >>= testPuzzleSolver
 
 testPuzzleSolver :: Grid Digit -> Assertion
-testPuzzleSolver = runSolver def >=> pure . solverCheckGridSolved >=> assertBool "the solver failed to solve the puzzle"
+testPuzzleSolver = runSolver def >=> pure . view isSolved >=> assertBool "the solver failed to solve the puzzle"
 
 checkContradictions :: Grid Digit -> Assertion
 checkContradictions =
-  fullSimplifyStep SimplifyKnowns
-    >>> view contradictionsExplained
-    >>> null
-    >>> assertBool "the solver returned a contradicted grid"
+    fullSimplifyStep SimplifyKnowns
+        >>> view contradictionDescs
+        >>> null
+        >>> assertBool "the solver returned a contradicted grid"
 
 -- -- | `Traversal` that we can use to set an entire region
 -- gridRegion :: RegionIndicator -> Word8 -> IndexedTraversal' Int (Grid Digit) (Cell Digit)

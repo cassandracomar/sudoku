@@ -1,6 +1,7 @@
 {-# LANGUAGE ExtendedLiterals #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE QuantifiedConstraints #-}
 {-# LANGUAGE Strict #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
@@ -19,11 +20,18 @@ import Data.Foldable (fold)
 import Data.Hashable (Hashable)
 import Data.List (intersperse)
 import Data.Primitive (Prim (..))
-import Data.Singletons.Base.CustomStar
+import Data.Singletons.Base.CustomStar hiding (type (<=))
 import Data.Vector.Generic.Lens (vectorTraverse)
 import Data.Vector.Unboxed (IsoUnbox (..))
 import Data.Word (Word16, Word8)
-import GHC.Exts (DataToTag (dataToTag#), int2Word#, tagToEnum#, word16ToWord#, word2Int#, wordToWord16#)
+import GHC.Exts (
+    DataToTag (dataToTag#),
+    int2Word#,
+    tagToEnum#,
+    word16ToWord#,
+    word2Int#,
+    wordToWord16#,
+ )
 import GHC.Generics (Generic)
 import GHC.Word (Word16 (..))
 import Numeric.QuoteQuot (quoteQuot, quoteRem)
@@ -55,6 +63,9 @@ upperBound = fromEnum (maxBound @a)
 
 digitRange :: forall a c. (Enum a, Bounded a, Integral c) => [c]
 digitRange = [fromIntegral (lowerBound @a) .. fromIntegral (upperBound @a)]
+
+valueCount :: forall a. (Enum a, Bounded a) => Int
+valueCount = upperBound @a - lowerBound @a + 1
 
 -- | rather than convert back and forth through `Int`, just look up the enum values
 digitToWord16# :: Digit -> Word16
@@ -91,7 +102,7 @@ instance Enum Digit where
     fromEnum :: Digit -> Int
     fromEnum = digitToInt#
 
-$(promoteEnumInstance ''Digit)
+$(singEnumInstance ''Digit)
 
 instance VP.Prim Digit where
     sizeOfType# _ = sizeOfType# (Proxy @Word16)
@@ -178,8 +189,8 @@ type role Cell phantom
 
 pattern Known :: (Enum a, VU.IsoUnbox a Word16) => a -> Cell a
 pattern Known d <- KnownRepr (Just . fromURepr -> Just d)
-    where
-        Known d = KnownRepr (toURepr d)
+  where
+    Known d = KnownRepr (toURepr d)
 
 instance (NFData a) => NFData (Cell a)
 

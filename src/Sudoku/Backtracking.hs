@@ -27,9 +27,9 @@ import Data.Word16Set qualified as A.BS
 
 type Contradicted a = A.BS.BitSet a
 
-type SudokuT m a r = LogicStateT (Contradicted a) (Grid a) m r
+type SudokuT m a = LogicStateT (Contradicted a) (Grid a) m
 
-type Sudoku a r = SudokuT (ReaderT SolverOptions (WriterT (BacktrackStateLog a) IO)) a r
+type Sudoku a = SudokuT (ReaderT SolverOptions (WriterT (BacktrackStateLog a) IO)) a
 
 data BacktrackState a = BacktrackState {_bs :: !(Grid a), _location :: !CellPos, _contradicted :: !a}
 

@@ -124,6 +124,7 @@ library
                     , text-show
                     , template-haskell
                     , quote-quot
+                    , finite-typelits >= 0.2.1.0
 
     -- Directories containing source files.
     hs-source-dirs:   src

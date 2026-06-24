@@ -1,3 +1,5 @@
+{-# LANGUAGE PartialTypeSignatures #-}
+
 module Sudoku.Solver where
 
 import Control.Applicative (Alternative (..), (<**>))
@@ -72,7 +74,7 @@ runSimplifierOnce !f !g =
     !contrasEmpty = isn't _Contradicted res
     !solveCheck = fromMaybe False $ res ^? isSolvedRes
     !g' = res ^. simplifierOutput & isSolved .~ solveCheck & isContradicted .~ not contrasEmpty
-{-# SPECIALIZE runSimplifierOnce :: Simplify Grid Digit -> Grid Digit -> Sudoku Digit (Grid Digit) #-}
+{-# SPECIALIZE runSimplifierOnce @(Sudoku Digit) @Digit #-}
 
 runCheapSimplifier :: forall m a. (SolverMonad m, ValueConstraint a) => Simplify Grid a -> Grid a -> m (Grid a)
 runCheapSimplifier !f !g = gridNotContradicted g >> (alreadySolved g <|> runSimplifierOnce f g)
@@ -87,7 +89,7 @@ runCheapSimplifiers = fix $ \rec mg -> do
     g <- mg
     g' <- foldM (flip runCheapSimplifier) g cheapSimplifiers
     cannotProgress g g' <|> rec (return g')
-{-# SPECIALIZE runCheapSimplifiers :: Sudoku Digit (Grid Digit) -> Sudoku Digit (Grid Digit) #-}
+{-# SPECIALIZE runCheapSimplifiers @(Sudoku Digit) @Digit #-}
 
 runExpensiveSimplifier :: forall m a. (SolverMonad m, ValueConstraint a) => Simplify Grid a -> Grid a -> m (Grid a)
 runExpensiveSimplifier !f !g =
@@ -102,7 +104,7 @@ runExpensiveSimplifiers = fix $ \rec mg -> do
     g <- mg
     g' <- alreadySolved g <|> foldM (flip runExpensiveSimplifier) g expensiveSimplifiers
     cannotProgress g g' <|> rec (return g')
-{-# SPECIALIZE runExpensiveSimplifiers :: Sudoku Digit (Grid Digit) -> Sudoku Digit (Grid Digit) #-}
+{-# SPECIALIZE runExpensiveSimplifiers @(Sudoku Digit) @Digit #-}
 
 parseGrid :: String -> IO (Grid Digit)
 parseGrid file = do
@@ -145,7 +147,7 @@ runBasicSolver :: (SolverMonad m, ValueConstraint a) => Grid a -> m (Grid a)
 runBasicSolver g = do
     g' <- runCheapSimplifiers (return g)
     cannotProgress g g' <|> runExpensiveSimplifiers (return g')
-{-# SPECIALIZE runBasicSolver :: Grid Digit -> Sudoku Digit (Grid Digit) #-}
+{-# SPECIALIZE runBasicSolver @(Sudoku Digit) @Digit #-}
 
 printNotice :: (SolverMonad m) => [Builder] -> m ()
 printNotice ss = printVerbose . toLazyText $ unlinesB report
@@ -233,11 +235,11 @@ runBacktrackingSolver mg = do
         g'' <- put (A.BS.empty, g') >> runBasicSolver g'
         alreadySolved g'' <|> go locs g''
     go [] g = return g
-{-# SPECIALIZE runBacktrackingSolver :: Sudoku Digit (Grid Digit) -> Sudoku Digit (Grid Digit) #-}
+{-# SPECIALIZE runBacktrackingSolver @Digit #-}
 
 runBacktrackingSolver' :: (ValueConstraint a) => Grid a -> Sudoku a (Grid a)
 runBacktrackingSolver' = runBacktrackingSolver . pure
-{-# SPECIALIZE runBacktrackingSolver' :: Grid Digit -> Sudoku Digit (Grid Digit) #-}
+{-# SPECIALIZE runBacktrackingSolver' @Digit #-}
 
 displayStartNotice :: (ValueConstraint a) => Grid a -> Sudoku a ()
 displayStartNotice = printQuiet . toLazyText . unlinesB . report

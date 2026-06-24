@@ -1,4 +1,5 @@
 {-# LANGUAGE Strict #-}
+{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
@@ -31,6 +32,7 @@ import GHC.Exts (coerce)
 import GHC.Generics (Generic)
 import GHC.TypeLits (Nat, natVal)
 import GHC.TypeLits.Singletons (KnownNat)
+import Language.Haskell.TH.Syntax (Lift (..))
 import Sudoku.Cell
 import Sudoku.Grid (
     Grid,
@@ -58,15 +60,21 @@ import Data.IntMap.Strict qualified as MS
 import Data.Vector qualified as V
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as MVG
-import Data.Vector.Mutable qualified as MV
 import Data.Vector.Primitive qualified as VP
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Base qualified as MVU
 import Data.Word16Set qualified as A.BS
 
 -- | `A.BS.BitSet` with all digits marked
-completeDigitSet :: A.BS.BitSet a
-completeDigitSet = A.BS.BitSet 0b111111111
+completeDigitSet :: forall a. (Enum a, Bounded a) => A.BS.BitSet a
+completeDigitSet = F.foldl' (flip A.BS.insert) A.BS.empty [minBound @a .. maxBound @a]
+{-# INLINE [47] completeDigitSet #-}
+
+{-# RULES
+"completeDigitSet/Digit"
+    completeDigitSet @Digit =
+        $(lift (F.foldl' (flip A.BS.insert) A.BS.empty [minBound .. maxBound @Digit]))
+    #-}
 
 newtype Union a = Union {runUnion :: a}
     deriving (Eq, Ord, Generic)
@@ -109,14 +117,14 @@ class SetLike a where
     intersection :: a -> a -> a
     setFull :: a
 
-instance (Enum a) => SetLike (CellSet a) where
+instance (Enum a, Bounded a) => SetLike (CellSet a) where
     !x `union` !y = coerce $! _bitSet x `A.BS.union` _bitSet y
     {-# INLINE union #-}
     setEmpty = coerce A.BS.empty
     {-# INLINE setEmpty #-}
     !x `intersection` !y = coerce $! _bitSet x `A.BS.intersection` _bitSet y
     {-# INLINE intersection #-}
-    setFull = coerce completeDigitSet
+    setFull = coerce (completeDigitSet @a)
     {-# INLINE setFull #-}
 
 instance (SetLike a) => Semigroup (Union a) where
@@ -240,7 +248,7 @@ deriving via (M.MonoidalIntMap (V.Vector CellPos)) instance (Ord a) => Monoid (L
 makeLenses ''LocationAlignment
 makePrisms ''LocationAlignment
 
-newtype CellSummaries a = CellSummaries {_byRegion :: V.Vector a}
+newtype CellSummaries v a = CellSummaries {_byRegion :: v a}
 
 {- | this is a very inefficient way to update the summaries as we come across them
 i.e. to use this, you have to create a singleton summary where every entry is mempty except
@@ -249,31 +257,54 @@ the generated machine code will involve a bunch of loops over mostly empty vecto
 so instead, there's an `addToSummary` function below that updates the summaries for
 each region by indexing the vector and `(<> a)` the value to be combined.
 -}
-instance (Semigroup a) => Semigroup (CellSummaries a) where
-    x <> y = CellSummaries $ V.zipWith (<>) (_byRegion x) (_byRegion y)
+instance (VG.Vector v a, Semigroup a) => Semigroup (CellSummaries v a) where
+    x <> y = CellSummaries $ VG.zipWith (<>) (_byRegion x) (_byRegion y)
     {-# INLINE (<>) #-}
 
-instance (Monoid a) => Monoid (CellSummaries a) where
-    mempty = CellSummaries (V.replicate 9 mempty)
+instance (VG.Vector v a, Monoid a) => Monoid (CellSummaries v a) where
+    mempty = CellSummaries (VG.replicate 9 mempty)
     {-# INLINE mempty #-}
 
 data Contradictions a = Contradictions
-    { _emptyLocs :: {-# UNPACK #-} !(Union (CellSet Word8))
+    { _emptyLocs :: !(Union (CellSet Word8))
     , _possLocs :: !(BM.BitMap a (Union (CellSet Word8)))
     , _knownLocs :: !(BM.BitMap a (Sum Int))
     }
+    deriving (Generic)
 
-instance (KnownNat (BM.BucketCount a)) => Eq (Contradictions a) where
-    (==) = undefined
+instance VU.IsoUnbox (Contradictions a) (Union (CellSet Word8), BM.BitMap a (Union (CellSet Word8)), BM.BitMap a (Sum Int)) where
+    toURepr (Contradictions e p k) = (e, p, k)
+    fromURepr (e, p, k) = Contradictions e p k
 
-instance (KnownNat (BM.BucketCount a)) => Ord (Contradictions a) where
-    compare = undefined
+newtype instance VU.MVector s (Contradictions a)
+    = MV_Contradictions (VU.MVector s (Union (CellSet Word8), BM.BitMap a (Union (CellSet Word8)), BM.BitMap a (Sum Int)))
 
-instance (Ord a, Enum a, Bounded a, KnownNat (BM.BucketCount a)) => Semigroup (Contradictions a) where
+newtype instance VU.Vector (Contradictions a)
+    = V_Contradictions (VU.Vector (Union (CellSet Word8), BM.BitMap a (Union (CellSet Word8)), BM.BitMap a (Sum Int)))
+
+deriving via
+    (Contradictions a `VU.As` (Union (CellSet Word8), BM.BitMap a (Union (CellSet Word8)), BM.BitMap a (Sum Int)))
+    instance
+        (Enum a, Bounded a, KnownNat (BM.BucketCount a)) => MVG.MVector MVU.MVector (Contradictions a)
+
+deriving via
+    (Contradictions a `VU.As` (Union (CellSet Word8), BM.BitMap a (Union (CellSet Word8)), BM.BitMap a (Sum Int)))
+    instance
+        (Enum a, Bounded a, KnownNat (BM.BucketCount a)) => VG.Vector VU.Vector (Contradictions a)
+
+instance (Enum a, Bounded a, KnownNat (BM.BucketCount a)) => VU.Unbox (Contradictions a)
+
+instance (BM.Bucketed a a) => Eq (Contradictions a) where
+    (Contradictions e p k) == (Contradictions e' p' k') = e == e' && p == p' && k == k'
+
+instance (BM.Bucketed a a) => Ord (Contradictions a) where
+    (Contradictions e p k) `compare` (Contradictions e' p' k') = e `compare` e' <> p `compare` p' <> k `compare` k'
+
+instance (Ord a, BM.Bucketed a a) => Semigroup (Contradictions a) where
     Contradictions e p k <> Contradictions e' p' k' = Contradictions (e <> e') (p <> p') (k <> k')
     {-# INLINE CONLIKE (<>) #-}
 
-instance (Ord a, Enum a, Bounded a, KnownNat (BM.BucketCount a)) => Monoid (Contradictions a) where
+instance (Ord a, BM.Bucketed a a) => Monoid (Contradictions a) where
     mappend = (<>)
     {-# INLINE mappend #-}
     mempty = Contradictions mempty mempty mempty
@@ -281,40 +312,43 @@ instance (Ord a, Enum a, Bounded a, KnownNat (BM.BucketCount a)) => Monoid (Cont
 
 makeLenses ''Contradictions
 
-data RegionSummaries a = RegionSummaries
-    { _rows :: {-# UNPACK #-} !(CellSummaries a)
-    , _columns :: {-# UNPACK #-} !(CellSummaries a)
-    , _boxes :: {-# UNPACK #-} !(CellSummaries a)
+data RegionSummaries v a = RegionSummaries
+    { _rows :: !(CellSummaries v a)
+    , _columns :: !(CellSummaries v a)
+    , _boxes :: !(CellSummaries v a)
     }
 
-instance (Monoid a) => Default (CellSummaries a) where
-    def = CellSummaries (V.replicate 9 mempty)
+instance (VG.Vector v a, Monoid a) => Default (CellSummaries v a) where
+    def = CellSummaries (VG.replicate 9 mempty)
     {-# INLINE def #-}
 
-instance (Monoid a) => Default (RegionSummaries a) where
+instance (VG.Vector v a, Monoid a) => Default (RegionSummaries v a) where
     def = RegionSummaries def def def
     {-# INLINE def #-}
 
 makeLenses ''CellSummaries
 makeLenses ''RegionSummaries
 
-ixSummary :: Word8 -> Traversal' (CellSummaries a) a
+ixSummary :: (VG.Vector v a) => Word8 -> Traversal' (CellSummaries v a) a
 ixSummary i = byRegion . vectorIx (fromIntegral (i - 1))
 {-# INLINE ixSummary #-}
 
-type instance IxValue (CellSummaries a) = a
+type instance IxValue (CellSummaries v a) = a
 
-type instance Index (CellSummaries a) = Word8
+type instance Index (CellSummaries v a) = Word8
 
-instance Ixed (CellSummaries a) where
-    ix i = byRegion . vectorIx (fromIntegral i - 1)
+instance (VG.Vector v a) => Ixed (CellSummaries v a) where
+    ix i =
+        lens
+            (\(CellSummaries v) -> v VG.! (fromIntegral i - 1))
+            (\(CellSummaries v) b -> CellSummaries (VG.unsafeUpd v [(fromIntegral i, b)]))
     {-# INLINE ix #-}
 
-type instance IxValue (RegionSummaries a) = CellSummaries a
+type instance IxValue (RegionSummaries v a) = CellSummaries v a
 
-type instance Index (RegionSummaries a) = RegionIndicator
+type instance Index (RegionSummaries v a) = RegionIndicator
 
-instance Ixed (RegionSummaries a) where
+instance (VG.Vector v a) => Ixed (RegionSummaries v a) where
     ix Row = rows
     ix Column = columns
     ix Box = boxes
@@ -344,35 +378,46 @@ for example, mapping each `Cell` to a singleton `CellSet` of `Known` digits wrap
 in each `Row`\/`Column`\/`Box`.
 -}
 summaryOf ::
-    forall v a m1 m2 m3 c s.
-    (Monoid m1, Monoid m2, Monoid m3, MVG.MVector v m1, MVG.MVector v m2, MVG.MVector v m3, Enum a, Bounded a) =>
+    forall mv1 mv2 mv3 v1 v2 v3 a m1 m2 m3 c s.
+    ( Monoid m1
+    , Monoid m2
+    , Monoid m3
+    , MVG.MVector mv1 m1
+    , MVG.MVector mv2 m2
+    , MVG.MVector mv3 m3
+    , Enum a
+    , Bounded a
+    , VG.Vector v1 m1
+    , VG.Vector v2 m2
+    , VG.Vector v3 m3
+    ) =>
     IndexedFold CellPos s c
     -> Fold c (AcrossRegion m1)
     -> Fold c (AcrossRegion m2)
     -> Fold c (AcrossRegion m3)
     -> s
-    -> (RegionSummaries m1, RegionSummaries m2, RegionSummaries m3)
+    -> (RegionSummaries v1 m1, RegionSummaries v2 m2, RegionSummaries v3 m3)
 summaryOf l m1 m2 m3 s = runST $ initialize3x3 >>= flip (ifoldlMOf l ins) s >>= mkSumms
   where
-    initialize = MVG.replicate (upperBound @a + 1) mempty
+    initialize = MVG.replicate (valueCount @a) mempty
     initialize3 = (,,) <$> initialize <*> initialize <*> initialize
     initialize3x3 = (,,) <$> initialize3 <*> initialize3 <*> initialize3
 
-    add loc summs m a = addToSummary loc summs (foldOf m a)
+    add loc summs = foldOf >>>> addToSummary loc summs
     ins loc (s1, s2, s3) a = (,,) <$> add loc s1 m1 a <*> add loc s2 m2 a <*> add loc s3 m3 a
 
-    mkCs v' = CellSummaries <$> V.unsafeFreeze v'
+    mkCs v' = CellSummaries <$> VG.unsafeFreeze v'
     mkSumm (r, c, b) = RegionSummaries <$> mkCs r <*> mkCs c <*> mkCs b
     mkSumms (s1, s2, s3) = (,,) <$> mkSumm s1 <*> mkSumm s2 <*> mkSumm s3
 {-# INLINE summaryOf #-}
 
 -- | apply updates derived from `RegionSummaries` to `s` as determined by the function `f` at each position (`CellPos`, `Cell`) in `s`.
 applySummary ::
-    (VU.Unbox a, Monoid c, VU.Unbox c) =>
-    (b -> c) -> (c -> CellPos -> a -> a) -> Lens' s (VU.Vector a) -> RegionSummaries b -> s -> s
+    (VG.Vector v b, VU.Unbox a, Monoid c, VU.Unbox c) =>
+    (b -> c) -> (c -> CellPos -> a -> a) -> Lens' s (VU.Vector a) -> RegionSummaries v b -> s -> s
 applySummary mk f sel summs = sel . cells %@~ (toSumms >>= f)
   where
-    getSummary !rl !i = mk ((summs ^. rl . byRegion) V.! (fromIntegral i - 1))
+    getSummary !rl !i = mk ((summs ^. rl . byRegion) VG.! (fromIntegral i - 1))
     toSumms (!r, !c, !b) = getSummary rows r <> getSummary columns c <> getSummary boxes b
 {-# INLINE applySummary #-}
 
@@ -380,15 +425,16 @@ applySummary mk f sel summs = sel . cells %@~ (toSumms >>= f)
 with access to all summaries
 -}
 applySummary' ::
-    (VU.Unbox a) =>
-    (RegionSummaries b -> CellPos -> a -> a) -> Lens' s (VU.Vector a) -> RegionSummaries b -> s -> s
+    (VG.Vector v b, VU.Unbox a) =>
+    (RegionSummaries v b -> CellPos -> a -> a) -> Lens' s (VU.Vector a) -> RegionSummaries v b -> s -> s
 applySummary' f sel summs = sel . cells %@~ f summs
 {-# INLINE applySummary' #-}
 
-explainSummary :: (Ord a) => (RegionIndicator -> Int -> b -> [ExplainDesc a]) -> RegionSummaries b -> [ExplainDesc a]
+explainSummary ::
+    (VG.Vector v b, Ord a) => (RegionIndicator -> Int -> b -> [ExplainDesc a]) -> RegionSummaries v b -> [ExplainDesc a]
 explainSummary f summs = nubOrd . sort $ explainAcross Row <> explainAcross Column <> explainAcross Box
   where
-    explainAcross ri = ifoldMapOf (ix ri . byRegion . traversed) (f ri) summs
+    explainAcross ri = ifoldMapOf (ix ri . byRegion . vectorTraverse) (f ri) summs
 {-# INLINE explainSummary #-}
 
 cellSetList :: (Enum a, Bounded a) => Iso' [a] (CellSet a)
@@ -396,14 +442,12 @@ cellSetList = iso (CellSet . A.BS.fromList) (A.BS.toList . _bitSet)
 {-# INLINE cellSetList #-}
 
 -- | creates an update set by concatenating `CellSummaries` for a given cell position
-updateSet :: (Monoid b) => RegionSummaries b -> CellPos -> b
-updateSet summs (r, c, b) =
-    (summs ^. ix Row . byRegion) V.! (fromIntegral r - 1)
-        <> (summs ^. ix Column . byRegion) V.! (fromIntegral c - 1)
-        <> (summs ^. ix Box . byRegion) V.! (fromIntegral b - 1)
+updateSet :: (VG.Vector v b, Monoid b) => RegionSummaries v b -> CellPos -> b
+updateSet summs (r, c, b) = summs ^. ix Row . ix r <> summs ^. ix Column . ix c <> summs ^. ix Box . ix b
 {-# INLINE updateSet #-}
 
-cellUpdating :: (CellPos -> RegionSummaries b -> Maybe a) -> IndexedFold CellPos (RegionSummaries b) a
+cellUpdating ::
+    (VG.Vector v b) => (CellPos -> RegionSummaries v b -> Maybe a) -> IndexedFold CellPos (RegionSummaries v b) a
 cellUpdating f = ifolding (\summs -> V.mapMaybe (\loc -> fmap (loc,) (f loc summs)) allIndicesV)
 {-# INLINE cellUpdating #-}
 
@@ -433,7 +477,7 @@ instance (TextShow a, Enum a, Bounded a) => TextShow (ExplainDesc a) where
 instance (TextShow a, Enum a, Bounded a) => Show (ExplainDesc a) where
     show = toString . showb
 
-explainKnowns :: (Enum a, TextShow a) => RegionIndicator -> Int -> Union (CellSet a) -> [ExplainDesc a]
+explainKnowns :: (Enum a, Bounded a, TextShow a) => RegionIndicator -> Int -> Union (CellSet a) -> [ExplainDesc a]
 explainKnowns ri i (Union (CellSet cs))
     | cs /= A.BS.empty && cs /= completeDigitSet = [AlreadyKnown ri i cs]
     | otherwise = []
@@ -469,23 +513,25 @@ singlePossibility = iconstantly $ ifolding (Identity . over _2 singlePoss)
 {-# INLINE singlePossibility #-}
 
 filterSummaryByCount ::
-    (Eq a, VU.Unbox a, Num a, Enum k, Bounded k, KnownNat (BM.BucketCount k)) =>
+    (VG.Vector v (BM.BitMap k (Sum a)), Eq a, VU.Unbox a, Num a, Enum k, Bounded k, KnownNat (BM.BucketCount k)) =>
     RegionIndicator
     -> a
-    -> RegionSummaries (BM.BitMap k (Sum a))
-    -> RegionSummaries (BM.BitMap k (Sum a))
-filterSummaryByCount ri c = ix ri . byRegion %~ V.map (BM.filter (== Sum c))
+    -> RegionSummaries v (BM.BitMap k (Sum a))
+    -> RegionSummaries v (BM.BitMap k (Sum a))
+filterSummaryByCount ri c = ix ri . byRegion %~ VG.map (BM.filter (== Sum c))
 {-# INLINE filterSummaryByCount #-}
 
 filterSummariesByCount ::
-    (Eq a, VU.Unbox a, Num a, Enum k, Bounded k, KnownNat (BM.BucketCount k)) =>
-    a -> RegionSummaries (BM.BitMap k (Sum a)) -> RegionSummaries (BM.BitMap k (Sum a))
+    (VG.Vector v (BM.BitMap k (Sum a)), Eq a, VU.Unbox a, Num a, Enum k, Bounded k, KnownNat (BM.BucketCount k)) =>
+    a -> RegionSummaries v (BM.BitMap k (Sum a)) -> RegionSummaries v (BM.BitMap k (Sum a))
 filterSummariesByCount c = filterSummaryByCount Row c . filterSummaryByCount Column c . filterSummaryByCount Box c
 {-# INLINE filterSummariesByCount #-}
 
 {- | find the first value in the intersection between a `Cell`'s possibilities and a set of `Digit`s.
 if the `Cell` is already `Known`, or if the intersection is empty, give back the the original `Cell`.
-if a value could be found, that value is marked as `Known`. this works because the provided set of
+if a value could be found, that value is marked as `Known`.
+
+this works because the provided set of
 `Digit`s is exactly those values that only have a single home in the `Cell`'s `Row`\/`Column`\/`Box`.
 we ignore the possibility of multiple values needing to live in the same `Cell` here because this is
 handled during contradiction checking.
@@ -508,15 +554,15 @@ updateFromHiddenSingles = const . (markUniqueKnown . view _Union)
 
 mkHiddenSinglesUpd ::
     (Enum a, Bounded a, KnownNat (BM.BucketCount a), VU.Unbox a) => BM.BitMap a (Sum Word16) -> Union (CellSet a)
-mkHiddenSinglesUpd = Union . CellSet . A.BS.bitSetOf (BM.bitMapping . asIndex)
+mkHiddenSinglesUpd = Union . CellSet . view BM.keySet
 {-# INLINE mkHiddenSinglesUpd #-}
 
 explainHiddenSingles ::
-    (Enum a, TextShow a, Ord a, Bounded a, KnownNat (BM.BucketCount a), VU.Unbox a) =>
+    (Enum a, TextShow a, Ord a, Bounded a, VU.Unbox a) =>
     RegionIndicator -> Int -> BM.BitMap a (Sum Word16) -> [ExplainDesc a]
 explainHiddenSingles ri i summ
     | not (BM.null summ) =
-        [SingleLoc ri i (A.BS.bitSetOf (BM.bitMapping . asIndex) summ)]
+        [SingleLoc ri i (summ ^. BM.keySet)]
     | otherwise = []
 {-# INLINE explainHiddenSingles #-}
 
@@ -534,7 +580,7 @@ iconstantly :: (Monoid m) => IndexedFold i (i, s) m -> IndexedFold i (i, s) (Acr
 iconstantly l = ifolding @Identity (\(i, s) -> pure (i, const (const (foldOf l (i, s)))))
 {-# INLINE iconstantly #-}
 
--- | a `Fold` that tabulates the values already `Known` across the `Cell`'s row/column/box
+-- | a `Fold` that tabulates the values already `Known` across the `Cell`'s `Row`/`Column`/`Box`
 knowns ::
     (Enum a, Bounded a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Union (CellSet a)))
 knowns = iconstantly $ ifolding (Identity . over _2 (Union . CellSet . A.BS.bitSetOf _Known))
@@ -639,21 +685,22 @@ noPossibilities ::
     (Enum a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Union (CellSet Word8)))
 noPossibilities = ifolding @Maybe (\(loc, cell) -> (loc, mk loc) <$ ensure cond cell)
   where
-    mk loc ri _ = ortho ri loc
+    mk = flip ortho >>>> const
     cond = (&&) <$> is (_Possibly . _CellSet . filtered (== mempty)) <*> isn't _Known
 {-# INLINE noPossibilities #-}
 
 possibilitiesWithLoc ::
+    forall a.
     (Enum a, Bounded a, Ord a, KnownNat (BM.BucketCount a)) =>
     IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (BM.BitMap a (Union (CellSet Word8))))
 possibilitiesWithLoc = ifolding (\(loc, cell) -> Identity (loc, posses loc cell))
   where
-    ins loc ri r a = BM.insert a (ortho ri loc) r
-    posses loc cell ri = const $ foldlOf' (_Possibly . _CellSet . bsfolded) (ins loc ri) mempty cell
+    posses :: CellPos -> Cell a -> RegionIndicator -> Word8 -> BM.BitMap a (Union (CellSet Word8))
+    posses loc cell ri = const $ BM.bitMapOf (_Possibly . _CellSet . bsfolded . ito (,ortho ri loc)) cell
 {-# INLINE possibilitiesWithLoc #-}
 
 contradictions ::
-    (Enum a, Bounded a, Ord a, VU.IsoUnbox a Word16, KnownNat (BM.BucketCount a)) =>
+    (Enum a, Bounded a, Ord a, KnownNat (BM.BucketCount a), VU.IsoUnbox a Word16) =>
     IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Contradictions a))
 contradictions = (noPossibilities <|.|> possibilitiesWithLoc <|.|> countedKnowns) <. to (>>>> mkContra)
   where
@@ -662,7 +709,8 @@ contradictions = (noPossibilities <|.|> possibilitiesWithLoc <|.|> countedKnowns
 
 type Solved a = Union (CellSet a)
 
-type Summary m a = (RegionSummaries (Contradictions a), RegionSummaries (Solved a), RegionSummaries m)
+type Summary v m a =
+    (RegionSummaries VU.Vector (Contradictions a), RegionSummaries VU.Vector (Solved a), RegionSummaries v m)
 
 type ValueConstraint a =
     ( VU.Unbox a
@@ -683,10 +731,16 @@ type ValueConstraint a =
   3. the requested summary for the simplifier
 -}
 summarizeWithContradictions ::
-    forall a m s.
-    (IsoUnbox a Word16, Ord a, Enum a, Bounded a, Monoid m, KnownNat (BM.BucketCount a)) =>
-    IndexedTraversal' CellPos s (Cell a) -> Fold (CellPos, Cell a) (AcrossRegion m) -> s -> Summary m a
-summarizeWithContradictions l = summaryOf @MV.MVector @a (l . withIndex) contradictions solved
+    forall mv v a m s.
+    ( MVG.MVector mv m
+    , VG.Vector v m
+    , IsoUnbox a Word16
+    , Ord a
+    , BM.Bucketed a a
+    , Monoid m
+    ) =>
+    IndexedTraversal' CellPos s (Cell a) -> Fold (CellPos, Cell a) (AcrossRegion m) -> s -> Summary v m a
+summarizeWithContradictions l = summaryOf @MVU.MVector @MVU.MVector @mv @VU.Vector @VU.Vector @v @a (l . withIndex) contradictions solved
 {-# INLINE summarizeWithContradictions #-}
 
 solved :: (Enum a, Bounded a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Solved a))
@@ -696,10 +750,10 @@ solved = knowns
 regionIndices :: V.Vector Int
 regionIndices = V.generate 9 id
 
-checkSolved :: (Enum a) => RegionSummaries (Solved a) -> Bool
+checkSolved :: (VG.Vector VU.Vector a, Enum a, Bounded a) => RegionSummaries VU.Vector (Solved a) -> Bool
 checkSolved summs = checkAcross Row && checkAcross Column && checkAcross Box
   where
-    checkAcross ri = V.all (== Union setFull) (summs ^. ix ri . byRegion)
+    checkAcross ri = VU.all (== Union setFull) (summs ^. ix ri . byRegion)
 {-# INLINE checkSolved #-}
 
 data ContradictionDesc i a
@@ -768,8 +822,8 @@ digitContradicted ::
     -> Bool
 digitContradicted !poss !known ~d = notKnown && notPossible
   where
-    notKnown = BM.get d known < Just 1
-    notPossible = nullOf (folded . _Union . _CellSet . bsfolded) (BM.get d poss)
+    notKnown = BM.lookup d known < Just 1
+    notPossible = nullOf (folded . _Union . _CellSet . bsfolded) (BM.lookup d poss)
 
 findDigitContradiction ::
     (Hashable a, Enum a, Bounded a, KnownNat (BM.BucketCount a)) =>
@@ -787,33 +841,26 @@ regionalContradictionsTest ::
     forall a.
     (Enum a, Bounded a, Hashable a, KnownNat (BM.BucketCount a)) =>
     RegionIndicator
-    -> Int
     -> HS.HashSet (ContradictionDesc Int a)
+    -> Int
     -> Contradictions a
     -> HS.HashSet (ContradictionDesc Int a)
-regionalContradictionsTest !ri !l !res (Contradictions !empt !poss !known) = digitContradictions
+regionalContradictionsTest !ri !res !l (Contradictions !empt !poss !known) = digitContradictions
   where
-    fake = bogus
     sel = _Union . _CellSet . bsfolded . from enumerated . to (ri,l,) . from _majorMinor . _2
     maybeIns = flip $ maybe <*> flip HS.insert
     -- !sharedCell = digitsForcedIntoCells res ri l poss known
     !cellContras = foldlOf' sel (flip (HS.insert . NoFillForCell)) res empt
     !repeatedDigits = BM.ifoldl' (flip . (findDigitRepeatsOn ri l >>>> maybeIns)) cellContras known
-    !digitContradictions = F.foldl' (flip $ maybeIns . findDigitContradiction ri l poss known) repeatedDigits [minBound .. maxBound]
-{-# SPECIALIZE regionalContradictionsTest ::
-    RegionIndicator
-    -> Int
-    -> HS.HashSet (ContradictionDesc Int Digit)
-    -> Contradictions Digit
-    -> HS.HashSet (ContradictionDesc Int Digit)
-    #-}
+    !digitContradictions = A.BS.foldl' (flip $ maybeIns . findDigitContradiction ri l poss known) repeatedDigits completeDigitSet
+{-# SPECIALIZE regionalContradictionsTest @Digit #-}
 
 testForContradictions ::
     (Ord a, Enum a, Bounded a, Hashable a, KnownNat (BM.BucketCount a)) =>
-    RegionSummaries (Contradictions a) -> HS.HashSet (ContradictionDesc Int a)
+    RegionSummaries VU.Vector (Contradictions a) -> HS.HashSet (ContradictionDesc Int a)
 testForContradictions !summs = mempty & testAcross Row . testAcross Column . testAcross Box
   where
-    testAcross !ri !e = ifoldlOf' (ix ri . byRegion . vectorTraverse) (regionalContradictionsTest ri) e summs
+    testAcross !ri !e = VU.ifoldl' (regionalContradictionsTest ri) e (summs ^. ix ri . byRegion)
 {-# INLINE testForContradictions #-}
 
 {- | if the possible locations for a digit within a set are aligned on intersecting sets (i.e. 2 only has two locations within a box and they're in the same column),
@@ -856,7 +903,7 @@ digitLocationsAlignedOn ri i (LocationAlignment possibles) g = foldl' update g (
 simplifyFromDigitsAligned ::
     forall a.
     (VU.Unbox a, Enum a, Bounded a, Ord a, TextShow a) =>
-    Lens' (Grid a) (VU.Vector (Cell a)) -> RegionSummaries (LocationAlignment a) -> Grid a -> Grid a
+    Lens' (Grid a) (VU.Vector (Cell a)) -> RegionSummaries V.Vector (LocationAlignment a) -> Grid a -> Grid a
 simplifyFromDigitsAligned _ summs = flip (foldl' (\g (ri, i) -> digitLocationsAlignedOn ri i (summFor ri i) g)) wholeGridBySet
   where
     summFor ri i = summs ^. ix ri . ix i

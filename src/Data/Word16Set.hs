@@ -28,6 +28,7 @@ import Data.Word (Word16)
 import GHC.Base (Type)
 import GHC.Generics
 import GHC.Word (Word16 (W16#))
+import Language.Haskell.TH.Syntax (Lift)
 import Prelude hiding (foldl, foldl', foldr)
 
 import Data.List qualified as List
@@ -81,6 +82,8 @@ instance (Enum a, Bounded a) => Exts.IsList (BitSet (a :: Type)) where
     toList = toList
     {-# INLINE fromList #-}
     {-# INLINE toList #-}
+
+deriving instance Lift (BitSet a)
 
 -- | Is the bit set empty?
 {-# INLINE null #-}
