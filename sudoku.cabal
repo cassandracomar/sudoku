@@ -60,6 +60,11 @@ data-files: test/data/*.json
 -- Extra source files to be distributed with the package, such as examples, or a tutorial module.
 -- extra-source-files:
 
+flag dump
+     Description: dump ghc intermediates
+     Default: False
+     Manual: True
+
 common warnings
     ghc-options: -Wall
 library
@@ -67,14 +72,14 @@ library
     import:           warnings
 
     -- Modules exported by the library.
-    exposed-modules:  Sudoku.Solver
+    exposed-modules:  Sudoku
+                    , Sudoku.Solver
                     , Sudoku.Backtracking
                     , Sudoku.Cell
                     , Sudoku.Summaries
                     , Sudoku.Grid
                     , Sudoku.Tuples
                     , Sudoku.Simplifiers
-    other-modules:    Data.BitSet
                     , Data.BitMap
                     , Data.Utils
                     , Data.Word16Set
@@ -136,6 +141,17 @@ library
     default-language: GHC2024
     -- ghc-options: -funbox-strict-fields -fexpose-all-unfoldings -fspecialize-aggressively -fstatic-argument-transformation -flate-specialise -ddump-simpl -ddump-to-file
                  ---fprof-late -fprof-late-overloaded-calls
+    if flag(dump)
+       ghc-options: -fforce-recomp
+                    -ddump-simpl
+                    -ddump-stg-final
+                    -ddump-cmm
+                    -ddump-asm
+                    -ddump-splices
+                    -ddump-rules
+                    -ddump-rule-firings
+                    -ddump-rule-rewrites
+                    -ddump-to-file
 
 executable sudoku
     -- Import common warning flags.

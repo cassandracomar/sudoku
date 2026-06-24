@@ -12,6 +12,7 @@ jobs: $ncpus
 semaphore: True
 split-sections: True
 constraints: QuickCheck < 2.17
+multi-repl: True
 -- source-repository-package
 --     type: git
 --     location: https://github.com/haskell-unordered-containers/unordered-containers
@@ -83,11 +84,6 @@ program-options
                  -- -ddump-rules
                  -- -ddump-rule-firings
                  -- -ddump-rule-rewrites
-                 -ddump-simpl
-                 -ddump-stg-final
-                 -ddump-cmm
-                 -ddump-asm
-                 -ddump-to-file
                  -dno-typeable-binds
                  -dsuppress-coercions
                  -dsuppress-idinfo
@@ -95,8 +91,6 @@ program-options
                  -dsuppress-type-applications
                  -dsuppress-timestamps
                  -dsuppress-ticks
-                 -ddump-splices
-                 -- -fforce-recomp
                  -rtsopts
                  -- -fprof-cafs
                  -- -threaded
