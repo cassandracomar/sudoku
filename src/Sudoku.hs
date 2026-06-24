@@ -22,6 +22,7 @@ module Sudoku (
     module V,
     module Data.Vector.Generic.Lens,
     module Data.Functor,
+    module Data.Default,
     Word16,
     Word8,
     coerce,
@@ -30,6 +31,7 @@ module Sudoku (
 import Control.Applicative
 import Control.Lens
 import Control.Monad
+import Data.Default
 import Data.Functor
 import Data.Utils
 import Data.Vector.Generic.Lens
