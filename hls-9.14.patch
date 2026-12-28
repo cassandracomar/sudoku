@@ -1,8 +1,8 @@
 diff --git a/haskell-language-server.cabal b/haskell-language-server.cabal
-index 569225e99..d8e6edbdb 100644
+index 064688580..e2ca1b35d 100644
 --- a/haskell-language-server.cabal
 +++ b/haskell-language-server.cabal
-@@ -657,7 +657,7 @@ common hlint
+@@ -790,7 +790,7 @@ common hlint
    -- See https://github.com/haskell/haskell-language-server/issues/4674
    -- for its wake of destruction.
    -- hlint depends on ghc-lib-parser which doesn't support GHC 9.14
@@ -11,7 +11,7 @@ index 569225e99..d8e6edbdb 100644
      build-depends: haskell-language-server:hls-hlint-plugin
      cpp-options: -Dhls_hlint
  
-@@ -667,7 +667,7 @@ library hls-hlint-plugin
+@@ -800,7 +800,7 @@ library hls-hlint-plugin
    -- See https://github.com/haskell/haskell-language-server/issues/4674
    -- for its wake of destruction.
    -- hlint depends on ghc-lib-parser which doesn't support GHC 9.14
@@ -20,7 +20,7 @@ index 569225e99..d8e6edbdb 100644
      buildable: False
    exposed-modules:  Ide.Plugin.Hlint
    hs-source-dirs:   plugins/hls-hlint-plugin/src
-@@ -718,7 +718,7 @@ test-suite hls-hlint-plugin-tests
+@@ -851,7 +851,7 @@ test-suite hls-hlint-plugin-tests
    -- See https://github.com/haskell/haskell-language-server/issues/4674
    -- for its wake of destruction.
    -- hlint depends on ghc-lib-parser which doesn't support GHC 9.14
@@ -29,29 +29,3 @@ index 569225e99..d8e6edbdb 100644
      buildable: False
    type:             exitcode-stdio-1.0
    hs-source-dirs:   plugins/hls-hlint-plugin/test
-@@ -1375,14 +1375,14 @@ flag fourmolu
- 
- common fourmolu
-   -- fourmolu depends on ghc-lib-parser which doesn't support GHC 9.14
--  if flag(fourmolu) && !impl(ghc >= 9.14)
-+  if flag(fourmolu)
-     build-depends: haskell-language-server:hls-fourmolu-plugin
-     cpp-options: -Dhls_fourmolu
- 
- library hls-fourmolu-plugin
-   import:           defaults, pedantic, warnings
-   -- fourmolu depends on ghc-lib-parser which doesn't support GHC 9.14
--  if !flag(fourmolu) || impl(ghc >= 9.14)
-+  if !flag(fourmolu)
-     buildable: False
-   exposed-modules:  Ide.Plugin.Fourmolu
-   hs-source-dirs:   plugins/hls-fourmolu-plugin/src
-@@ -1403,7 +1403,7 @@ library hls-fourmolu-plugin
- test-suite hls-fourmolu-plugin-tests
-   import:           defaults, pedantic, test-defaults, warnings
-   -- fourmolu depends on ghc-lib-parser which doesn't support GHC 9.14
--  if !flag(fourmolu) || impl(ghc >= 9.14)
-+  if !flag(fourmolu)
-     buildable: False
-   type:             exitcode-stdio-1.0
-   hs-source-dirs:   plugins/hls-fourmolu-plugin/test

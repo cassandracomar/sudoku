@@ -4,7 +4,7 @@ module Sudoku.Solver where
 
 import Control.Applicative (Alternative (..), (<**>))
 import Control.Lens
-import Control.Monad (foldM, guard, unless, when)
+import Control.Monad (foldM, guard, unless, when, (>=>))
 import Control.Monad.Fix (fix)
 import Control.Monad.RWS.Lazy (MonadState (put))
 import Data.Aeson (eitherDecodeStrict')
@@ -39,7 +39,7 @@ this action returns a grid if the solver has failed to make progress. the solver
   2. the output of the last simplifier is the same as it's input
 -}
 cannotProgress :: (SolverMonad m, Eq a) => Grid a -> Grid a -> m (Grid a)
-cannotProgress g g' = alreadySolved g <|> noProgress g g'
+cannotProgress g g' = alreadySolved g <|> noProgress g g' <|> ensure (view isContradicted) g'
 {-# INLINE cannotProgress #-}
 
 {- |
@@ -146,6 +146,7 @@ trying all of the aforementioned strategies recursively just to eliminate a sing
 runBasicSolver :: (SolverMonad m, ValueConstraint a) => Grid a -> m (Grid a)
 runBasicSolver g = do
     g' <- runCheapSimplifiers (return g)
+    gridNotContradicted g'
     cannotProgress g g' <|> runExpensiveSimplifiers (return g')
 {-# SPECIALIZE runBasicSolver @(Sudoku Digit) @Digit #-}
 
@@ -214,6 +215,7 @@ TODO: there's more information available from `attemptToContradict` than we're a
 runBacktrackingSolver :: (ValueConstraint a) => Sudoku a (Grid a) -> Sudoku a (Grid a)
 runBacktrackingSolver mg = do
     g <- runBasicSolver =<< mg
+    gridNotContradicted g
     reportIfSolved g
     alreadySolved g <|> do
         g' <- go (findRestrictedCells g ^.. folded . _1) g
@@ -242,9 +244,10 @@ runBacktrackingSolver' = runBacktrackingSolver . pure
 {-# SPECIALIZE runBacktrackingSolver' @Digit #-}
 
 displayStartNotice :: (ValueConstraint a) => Grid a -> Sudoku a ()
-displayStartNotice = printQuiet . toLazyText . unlinesB . report
+displayStartNotice = reportWithVerbosity >=> printQuiet . toLazyText . unlinesB
   where
-    report g = [dashRow, "Step: Initial", "Starting Grid:", showb g]
+    reportWithVerbosity g = report <$> checkVerbosity <*> pure g
+    report v g = ["Starting Solver", "Verbose Output: " <> showb v, dashRow, "Step: Initial", "Starting Grid:", showb g]
 {-# INLINE displayStartNotice #-}
 
 -- | interface to the solver: run the backtracking solver and strip away the intervening monads such that we're left with an `IO` action.

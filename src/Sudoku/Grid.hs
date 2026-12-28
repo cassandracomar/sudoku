@@ -23,14 +23,13 @@ import Data.Text.Lazy (Text)
 import Data.Text.Lazy.Builder (fromLazyText)
 import Data.Vector.Generic.Lens (ordinals)
 import Data.Word (Word8)
+import Data.Word16Set (bsfolded)
 import GHC.Generics (Generic)
 import GHC.Word (Word16)
 import Sudoku.Cell
 import TextShow (Builder, TextShow (showb), toLazyText, toString, unlinesB)
 import TextShow.Data.Char (showbLitChar)
 import TextShow.Data.List (showbListWith)
-
--- import Data.Array.Accelerate qualified as A
 
 import Data.List qualified as L
 import Data.Set qualified as S
@@ -138,16 +137,6 @@ makeLenses ''Rules
 mkRules :: RawConstraintRows -> Rules
 mkRules rs = Rules{_constraints = Data.Foldable.fold $ over mapped mkGivens (rs ^. rawrows)}
 
-data CommonPossibilities a = CommonPossibilities
-    { _commonCells :: {-# UNPACK #-} !(S.Set (CellPos, Cell a))
-    , _sharedPossibilities :: {-# UNPACK #-} !(S.Set a)
-    }
-    deriving (Eq, Ord, Generic)
-
-instance (NFData a) => NFData (CommonPossibilities a)
-
-makeLenses ''CommonPossibilities
-
 newtype Unquoted = Unquoted Text
 
 instance TextShow Unquoted where
@@ -159,33 +148,34 @@ instance Show Unquoted where
 textShow :: (TextShow a) => a -> Text
 textShow = toLazyText . showb
 
-instance (Ord a) => Semigroup (CommonPossibilities a) where
-    (<>) :: CommonPossibilities a -> CommonPossibilities a -> CommonPossibilities a
-    cp <> cp' =
-        cp
-            & sharedPossibilities
-                %~ S.union (cp' ^. sharedPossibilities)
-            & commonCells
-                %~ S.union (cp' ^. commonCells)
-    {-# INLINE (<>) #-}
+data Tuple a = Tuple
+    { _tupleRegion :: {-# UNPACK #-} !RegionIndicator
+    , _tupleRegionNumber :: {-# UNPACK #-} !Int
+    , _tupleCells :: {-# UNPACK #-} !(A.BS.BitSet a)
+    , _tupleDigits :: {-# UNPACK #-} !(A.BS.BitSet a)
+    }
+    deriving (Eq, Ord, Generic)
 
-instance (Ord a) => Monoid (CommonPossibilities a) where
-    mempty = CommonPossibilities mempty mempty
+instance (NFData a) => NFData (Tuple a)
 
-instance (TextShow a) => TextShow (CommonPossibilities a) where
-    showb cp = "Tuple {cells=" <> (showbListWith showLocB locs <> (", digits=" <> (showb poss <> "}")))
+makeLenses ''Tuple
+
+instance (TextShow a, Enum a, Bounded a) => TextShow (Tuple a) where
+    showb cp =
+        "Tuple {cells="
+            <> (showbListWith showLocB locs <> (", digits=" <> (showb poss <> "}")) <> " in " <> showb ri <> " " <> showb i)
       where
-        locs = cp ^.. commonCells . folded . _1
-        poss = cp ^.. sharedPossibilities . folded
+        ri = cp ^. tupleRegion
+        i = cp ^. tupleRegionNumber
+        locs = cp ^.. tupleCells . bsfolded . to ((ri,i,) . fromEnum) . re _majorMinor . _2
+        poss = cp ^.. tupleDigits . bsfolded
 
-instance (TextShow a) => Show (CommonPossibilities a) where
+instance (TextShow a, Enum a, Bounded a) => Show (Tuple a) where
     show = toString . showb
-
-type PartitionedPossibilities a = [CommonPossibilities a]
 
 data Grid a = Grid
     { _grid :: {-# UNPACK #-} !(VU.Vector (Cell a))
-    , _knownTuples :: !(S.Set (CommonPossibilities a))
+    , _knownTuples :: !(S.Set (Tuple a))
     , _contradictionSearched :: !(S.Set CellPos)
     , _isSolved :: !Bool
     , _isContradicted :: !Bool

@@ -155,6 +155,11 @@ infix 5 \\ -- comment to fool cpp: https://downloads.haskell.org/~ghc/latest/doc
 intersection :: BitSet a -> BitSet a -> BitSet a
 intersection (BitSet (W16# bits1)) (BitSet (W16# bits2)) = BitSet $! W16# (bits1 `Exts.andWord16#` bits2)
 
+-- | check whether two BitSets are disjoint
+{-# INLINE disjoint #-}
+disjoint :: BitSet a -> BitSet a -> Bool
+disjoint as bs = as \\ bs == as
+
 {- | Transform this bit set by applying a function to every value.
 Resulting bit set may be smaller then the original.
 -}

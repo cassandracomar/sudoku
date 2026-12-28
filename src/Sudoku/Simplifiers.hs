@@ -16,10 +16,10 @@ import Sudoku.Cell
 import Sudoku.Grid (
     Grid,
     SolverOptions,
+    Tuple,
     dashRow,
     ensure,
     grid,
-    knownTuples,
     printVerbose,
  )
 import Sudoku.Summaries (
@@ -34,13 +34,16 @@ import Sudoku.Summaries (
     applySummary,
     checkSolved,
     countedPoss,
+    digitLocations,
     explainHiddenSingles,
     explainKnowns,
     explainNakedSingles,
     explainSummary,
     filterSummariesByCount,
+    imapRegionSummaries,
     knowns,
     mkHiddenSinglesUpd,
+    possibilities,
     simplifyFromDigitsAligned,
     singlePossibility,
     summarizeWithContradictions,
@@ -51,21 +54,17 @@ import Sudoku.Summaries (
     valueAlignment,
  )
 import Sudoku.Tuples (
-    CellPartitions,
-    DigitPartitions,
-    cellPartitions,
-    digitPartitions,
-    explainPartitions,
-    mergePartitionsInSummary,
-    simplifyFromCellTuples,
-    simplifyFromDigitTuples,
-    _CellPartitions,
-    _DigitPartitions,
+    explainTuples,
+    identifyCellTuples,
+    identifyDigitTuples,
+    setKnownTuples,
+    updateFromTuples,
  )
 import TextShow (Builder, TextShow (showb), toLazyText, unlinesB)
 
 import Data.BitMap qualified as BM
 import Data.HashSet qualified as HS
+import Data.Map.Monoidal.Strict qualified as M
 import Data.Text.Lazy.IO qualified as T
 import Data.Vector qualified as MV
 import Data.Vector qualified as V
@@ -73,6 +72,7 @@ import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as MVG
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as MVU
+import Data.Word16Set qualified as BS
 
 data SimplifierResult s a
     = Contradicted
@@ -97,15 +97,18 @@ class (VU.Unbox a, Enum a, Ord a, TextShow a, HasGrid s) => Simplifier f (s :: T
     -- | type family to determine the kind of `Monoid` we need for a particular simplifier
     type MonoidFor f a
 
+    type MonoidFinalizedFor f a
+    type MonoidFinalizedFor f a = MonoidFor f a
+
     type SummVec f :: Type -> Type
 
     type SummMVec f :: Type -> Type -> Type
 
     -- | apply the monoidal `RegionSummaries` to the `Grid`
-    simplify :: f -> RegionSummaries (SummVec f) (MonoidFor f a) -> s a -> s a
+    simplify :: f -> RegionSummaries (SummVec f) (MonoidFinalizedFor f a) -> s a -> s a
 
     -- | describe the updates the simplifier performed in this step
-    explain :: (TextShow a) => f -> s a -> RegionSummaries (SummVec f) (MonoidFor f a) -> [ExplainDesc a]
+    explain :: (TextShow a) => f -> s a -> RegionSummaries (SummVec f) (MonoidFinalizedFor f a) -> [ExplainDesc a]
 
     -- | collect a monoidal summary for this step -- this summary will be collated into `RegionSummaries` and provided to `simplify`
     summarize :: f -> Fold (CellPos, Cell a) (AcrossRegion (MonoidFor f a))
@@ -115,9 +118,7 @@ class (VU.Unbox a, Enum a, Ord a, TextShow a, HasGrid s) => Simplifier f (s :: T
 
     -- | post-process the collected `RegionSummaries` -- can be used to filter summaries, e.g. to only keep those of a certain size.
     updateSummaries ::
-        f -> s a -> RegionSummaries (SummVec f) (MonoidFor f a) -> RegionSummaries (SummVec f) (MonoidFor f a)
-    updateSummaries _ _ = id
-    {-# INLINE updateSummaries #-}
+        f -> s a -> RegionSummaries (SummVec f) (MonoidFor f a) -> RegionSummaries (SummVec f) (MonoidFinalizedFor f a)
 
 data SimplifyKnowns = SimplifyKnowns deriving (Eq)
 
@@ -218,6 +219,8 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyKnowns s a where
     type SummVec SimplifyKnowns = VU.Vector
     type SummMVec SimplifyKnowns = MVU.MVector
 
+    updateSummaries _ _ = id
+    {-# INLINE updateSummaries #-}
     simplify _ = applySummary id updateFromKnowns gridLens
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainKnowns
@@ -231,6 +234,8 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyNakedSingles s a w
     type SummVec SimplifyNakedSingles = VU.Vector
     type SummMVec SimplifyNakedSingles = MVU.MVector
 
+    updateSummaries _ _ = id
+    {-# INLINE updateSummaries #-}
     simplify _ = applySummary id updateFromNakedSingles gridLens
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainNakedSingles
@@ -256,8 +261,11 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a 
 
 instance (ValueConstraint a) => Simplifier SimplifyPointing Grid a where
     type MonoidFor SimplifyPointing a = LocationAlignment a
+    type MonoidFinalizedFor SimplifyPointing a = LocationAlignment a
     type SummVec SimplifyPointing = V.Vector
     type SummMVec SimplifyPointing = MV.MVector
+    updateSummaries _ _ = id
+    {-# INLINE updateSummaries #-}
     simplify _ = simplifyFromDigitsAligned gridLens
     {-# INLINE simplify #-}
     explain _ _ _ = [LookedForPointing]
@@ -266,30 +274,32 @@ instance (ValueConstraint a) => Simplifier SimplifyPointing Grid a where
     simplifierName _ = "(Pointing) Remove possibilities by locating alignment of values"
 
 instance (ValueConstraint a) => Simplifier SimplifyCellTuples Grid a where
-    type MonoidFor SimplifyCellTuples a = CellPartitions a
+    type MonoidFor SimplifyCellTuples a = M.MonoidalMap a (BS.BitSet a)
+    type MonoidFinalizedFor SimplifyCellTuples a = M.MonoidalMap RegionIndicator [Tuple a]
     type SummVec SimplifyCellTuples = V.Vector
     type SummMVec SimplifyCellTuples = MV.MVector
-    updateSummaries _ g = mergePartitionsInSummary _CellPartitions (g ^. knownTuples)
+    updateSummaries _ _ = imapRegionSummaries identifyCellTuples
     {-# INLINE updateSummaries #-}
-    simplify _ _ = simplifyFromCellTuples
+    simplify _ summs = setKnownTuples summs . applySummary id updateFromTuples gridLens summs
     {-# INLINE simplify #-}
-    explain _ g = explainSummary (explainPartitions g _CellPartitions)
+    explain _ _ = explainSummary explainTuples
     {-# NOINLINE explain #-}
-    summarize _ = cellPartitions
+    summarize _ = possibilities
     {-# INLINE summarize #-}
     simplifierName _ = "Locate tuples based on possible values of cells"
 
 instance (ValueConstraint a) => Simplifier SimplifyDigitTuples Grid a where
-    type MonoidFor SimplifyDigitTuples a = DigitPartitions a
+    type MonoidFor SimplifyDigitTuples a = M.MonoidalMap a (BS.BitSet a)
+    type MonoidFinalizedFor SimplifyDigitTuples a = M.MonoidalMap RegionIndicator [Tuple a]
     type SummVec SimplifyDigitTuples = V.Vector
     type SummMVec SimplifyDigitTuples = MV.MVector
-    updateSummaries _ g = mergePartitionsInSummary _DigitPartitions (g ^. knownTuples)
+    updateSummaries _ _ = imapRegionSummaries identifyDigitTuples
     {-# INLINE updateSummaries #-}
-    simplify _ _ = simplifyFromDigitTuples
+    simplify _ summs = setKnownTuples summs . applySummary id updateFromTuples gridLens summs
     {-# INLINE simplify #-}
-    explain _ g = explainSummary (explainPartitions g _DigitPartitions)
+    explain _ _ = explainSummary explainTuples
     {-# NOINLINE explain #-}
-    summarize _ = digitPartitions
+    summarize _ = digitLocations
     {-# INLINE summarize #-}
     simplifierName _ = "Locate tuples based on possible locations of digits"
 

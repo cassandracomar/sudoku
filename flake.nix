@@ -1,6 +1,6 @@
 {
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixpkgs-unstable";
+    nixpkgs.url = "github:nixos/nixpkgs/haskell-updates";
     flake-parts.url = "github:hercules-ci/flake-parts";
     haskell-flake.url = "github:srid/haskell-flake";
     haskell-language-server.url = "github:haskell/haskell-language-server";
@@ -20,10 +20,15 @@
         pkgs,
         ...
       }: let
-        ghc = pkgs.haskell.compiler.ghc9141;
+        ghc = pkgs.haskell.compiler.ghc9142;
       in {
         _module.args.pkgs = import inputs.nixpkgs {
           inherit system;
+          config = {
+            problems.handlers = {
+              retrie.broken = "warn"; # or "ignore"
+            };
+          };
           # overlays = [
           #   (final: prev: {
           #     gitMinimal = prev.gitMinimal.overrideAttrs {doInstallCheck = false;};
@@ -37,12 +42,7 @@
           devShell.enable = false; # Disable devShells
           autoWire = []; # Don't wire any flake outputs
 
-          basePackages = pkgs.haskell.packages.ghc9141.extend (final: prev: {
-            Cabal = null;
-            Cabal-syntax = null;
-            # stylish-haskell = prev.stylish-haskell_0_15_0_1;
-            # th-desugar = prev.th-desugar_1_18;
-          });
+          basePackages = pkgs.haskell.packages.ghc9142;
 
           packages = let
             hls-src = "${inputs.haskell-language-server}";
@@ -50,19 +50,13 @@
               owner = "goldfirere";
               repo = "singletons";
               rev = "1572fce1260c8105e01eb73d0ebfebfde57a1c37";
-              sha256 = "sha256-Rz7harX9lhhCGmBpZttYuMqJWKuN+Lif9dz5MyPwLTA=";
-            };
-            fourmolu = pkgs.fetchFromGitHub {
-              owner = "fourmolu";
-              repo = "fourmolu";
-              rev = "ba514ee41e56f461efae27051d8c8f877bd75a86";
-              sha256 = "sha256-F3oLhWMA6WVCLKaD0pZTiwcUrn81kT+M6rbU1uvKRds=";
+              hash = "sha256-Rz7harX9lhhCGmBpZttYuMqJWKuN+Lif9dz5MyPwLTA=";
             };
             lsp = pkgs.fetchFromGitHub {
               owner = "haskell";
               repo = "lsp";
               rev = "c9a2cad9eaa9fe2c5804e56c24b6d2804dd9fb76";
-              sha256 = "sha256-A+bQtWbLmBmjMOwy2lCq3gIfd+TY9XqwL0yALMkfSvM=";
+              hash = "sha256-A+bQtWbLmBmjMOwy2lCq3gIfd+TY9XqwL0yALMkfSvM=";
             };
           in {
             singletons.source = "${singletons-src}/singletons";
@@ -79,28 +73,42 @@
             #   owner = "phadej";
             #   repo = "cabal-fmt";
             #   rev = "ecdbe8925ceeaf3a4c1c123f20d198e3376e3b6a";
-            #   sha256 = "sha256-0S777PiZabqmXmYkTbDXZJ+Z1/SLV2fRHyvviwmqxbk=";
+            #   hash = "sha256-0S777PiZabqmXmYkTbDXZJ+Z1/SLV2fRHyvviwmqxbk=";
             # };
             haskell-language-server.source = hls-src;
             ghcide.source = "${hls-src}/ghcide";
             hls-test-utils.source = "${hls-src}/hls-test-utils";
             hls-graph.source = "${hls-src}/hls-graph";
             hls-plugin-api.source = "${hls-src}/hls-plugin-api";
-            ghc-lib-parser.source = "9.14.1.20251220";
-            ghc-lib-parser-ex.source = "9.14.1.20251220";
-            ghc-exactprint.source = "1.14.0.0";
+            ghc-exactprint.source = pkgs.fetchFromGitHub {
+              owner = "alanz";
+              repo = "ghc-exactprint";
+              tag = "v1.14.4";
+              hash = "sha256-7YH1nzI2ngKS4A/GAzMy04p3jUqyNvU6shBwoPfEdcI=";
+            };
             algebraic-graphs.source = "0.8";
             cabal-gild.source = "1.8.4.1";
-            fourmolu.source = fourmolu;
             hiedb.source = "0.8.0.0";
             lsp.source = "${lsp}/lsp";
             lsp-types.source = "${lsp}/lsp-types";
             lsp-test.source = "${lsp}/lsp-test";
             hlint.source = pkgs.fetchFromGitHub {
-              owner = "ndmitchell";
+              owner = "peti";
               repo = "hlint";
-              rev = "ghc-9.14.1";
-              sha256 = "sha256-eP2usTJ2mzgT+V8VEeNn4Yu1Ba4utz5fkOonGcezy0g=";
+              rev = "c9499d60035d1a6d8c3ecb516cea5afc01335a48";
+              hash = "sha256-a8YGCCYVTbhpHZXI62T8x2CcYhOy1rBo1REvQlFBOxg=";
+            };
+            tilia.source = pkgs.fetchFromGitHub {
+              owner = "mrkkrp";
+              repo = "tilia";
+              rev = "v0.3.2.0";
+              hash = "sha256-fSN1EUmRirV6KXHJ2z107mcu6Ta+FoQQ/4UpV2yIj4I=";
+            };
+            lynceus.source = pkgs.fetchFromGitHub {
+              owner = "mrkkrp";
+              repo = "lynceus";
+              rev = "v0.0.1.0";
+              hash = "sha256-EQCZj9tKDJBG+qH7+seJtYUw42ahndBWvYbequYvdBA=";
             };
           };
 
@@ -223,16 +231,16 @@
             fourmolu = {self, ...}: {
               jailbreak = true;
               check = false;
-              custom = drv: (drv.override {
-                Cabal-syntax = null;
-              });
-            };
-            cabal-install = {self, ...}: {
-              jailbreak = true;
               custom = drv:
                 drv.override {
-                  Cabal = null;
-                  Cabal-syntax = null;
+                  Cabal-syntax = self.Cabal-syntax_3_18_2_0;
+                };
+            };
+            tilia = {self, ...}: {
+              check = false;
+              custom = drv:
+                drv.override {
+                  Cabal-syntax = self.Cabal-syntax_3_18_2_0;
                 };
             };
             doctest-parallel = {self, ...}: {
@@ -242,10 +250,6 @@
                 Cabal = null;
               });
             };
-            serialise.custom = drv:
-              drv.overrideAttrs (old: {
-                patches = null;
-              });
             haskell-language-server = {self, ...}: {
               cabalFlags = {
                 retrie = false;
@@ -302,6 +306,7 @@
                 haskell-language-server
                 graphviz
                 fourmolu
+                tilia
                 hlint
                 # cabal-hoogle
                 # stylish-haskell

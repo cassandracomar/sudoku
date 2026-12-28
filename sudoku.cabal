@@ -72,8 +72,7 @@ library
     import:           warnings
 
     -- Modules exported by the library.
-    exposed-modules:  Sudoku
-                    , Sudoku.Solver
+    exposed-modules:  Sudoku.Solver
                     , Sudoku.Backtracking
                     , Sudoku.Cell
                     , Sudoku.Summaries
