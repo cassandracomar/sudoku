@@ -42,7 +42,7 @@ import GHC.Exts qualified as Exts
 {- | A space-efficient implementation of a set data structure for
 enumerated data types.
 -}
-newtype BitSet a = BitSet {getBits :: Word16}
+newtype BitSet (a :: Type) = BitSet {getBits :: Word16}
     deriving (Eq, Ord, VP.Prim)
 
 type role BitSet phantom

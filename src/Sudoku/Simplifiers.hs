@@ -9,15 +9,12 @@ import Control.Monad.Reader.Class (MonadReader)
 import Data.Functor (void)
 import Data.Kind (Type)
 import Data.List (intercalate)
-import Data.Monoid (Sum)
 import Data.Text.Lazy (Text)
 import Data.Utils (Into)
-import Data.Word (Word16)
 import Sudoku.Cell
 import Sudoku.Grid (
     Grid,
     SolverOptions,
-    Tuple,
     dashRow,
     ensure,
     grid,
@@ -29,11 +26,13 @@ import Sudoku.Summaries (
     ExplainDesc (..),
     LocationAlignment,
     RegionSummaries,
+    Seen,
     Summary,
     Union,
     ValueConstraint,
     appending,
     applySummary,
+    applySummary',
     checkSolved,
     countedPoss,
     digitLocations,
@@ -41,9 +40,8 @@ import Sudoku.Summaries (
     explainKnowns,
     explainNakedSingles,
     explainSummary,
-    filterSummariesByCount,
-    imapRegionSummaries,
     knowns,
+    mapRegionSummaries,
     mkHiddenSinglesUpd,
     possibilities,
     simplifyFromDigitsAligned,
@@ -56,24 +54,24 @@ import Sudoku.Summaries (
     valueAlignment,
  )
 import Sudoku.Tuples (
+    FinalTuples,
+    RegionTuples,
     explainTuples,
     identifyCellTuples,
     identifyDigitTuples,
     setKnownTuples,
     updateFromTuples,
+    withUsed,
  )
 import TextShow (Builder, TextShow (showb), toLazyText, unlinesB)
 
-import Data.BitMap qualified as BM
 import Data.HashSet qualified as HS
-import Data.Map.Monoidal.Strict qualified as M
 import Data.Text.Lazy.IO qualified as T
 import Data.Vector qualified as MV
 import Data.Vector qualified as V
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as MVU
-import Data.Word16Set qualified as BS
 
 data SimplifierResult s a
     = Contradicted
@@ -246,13 +244,14 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyNakedSingles s a w
     simplifierName _ = "(Naked Single) Set cells with just one option to Known"
 
 instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a where
-    type MonoidFor SimplifyHiddenSingles a = BM.BitMap a (Sum Word16)
+    type MonoidFor SimplifyHiddenSingles a = Seen a
+    type MonoidFinalizedFor SimplifyHiddenSingles a = Union (CellSet a)
     type SummVec SimplifyHiddenSingles = VU.Vector
     type SummMVec SimplifyHiddenSingles = MVU.MVector
-    updateSummaries _ _ = filterSummariesByCount 1
+    updateSummaries _ _ = mapRegionSummaries mkHiddenSinglesUpd
     {-# INLINE updateSummaries #-}
 
-    simplify _ = applySummary mkHiddenSinglesUpd updateFromHiddenSingles gridLens
+    simplify _ = applySummary id updateFromHiddenSingles gridLens
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainHiddenSingles
     {-# NOINLINE explain #-}
@@ -275,32 +274,32 @@ instance (ValueConstraint a) => Simplifier SimplifyPointing Grid a where
     simplifierName _ = "(Pointing) Remove possibilities by locating alignment of values"
 
 instance (ValueConstraint a) => Simplifier SimplifyCellTuples Grid a where
-    type MonoidFor SimplifyCellTuples a = M.MonoidalMap a (BS.BitSet a)
-    type MonoidFinalizedFor SimplifyCellTuples a = M.MonoidalMap RegionIndicator [Tuple a]
-    type SummVec SimplifyCellTuples = V.Vector
-    type SummMVec SimplifyCellTuples = MV.MVector
-    updateSummaries _ _ = imapRegionSummaries identifyCellTuples
+    type MonoidFor SimplifyCellTuples a = RegionTuples a
+    type MonoidFinalizedFor SimplifyCellTuples a = FinalTuples a
+    type SummVec SimplifyCellTuples = VU.Vector
+    type SummMVec SimplifyCellTuples = MVU.MVector
+    updateSummaries _ _ = mapRegionSummaries (withUsed . identifyCellTuples)
     {-# INLINE updateSummaries #-}
-    simplify _ summs = setKnownTuples summs . applySummary id updateFromTuples gridLens summs
+    simplify _ summs = setKnownTuples summs . applySummary' updateFromTuples gridLens summs
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainTuples
     {-# NOINLINE explain #-}
-    summarize _ = possibilities <. appending
+    summarize _ = possibilities
     {-# INLINE summarize #-}
     simplifierName _ = "Locate tuples based on possible values of cells"
 
 instance (ValueConstraint a) => Simplifier SimplifyDigitTuples Grid a where
-    type MonoidFor SimplifyDigitTuples a = M.MonoidalMap a (BS.BitSet a)
-    type MonoidFinalizedFor SimplifyDigitTuples a = M.MonoidalMap RegionIndicator [Tuple a]
-    type SummVec SimplifyDigitTuples = V.Vector
-    type SummMVec SimplifyDigitTuples = MV.MVector
-    updateSummaries _ _ = imapRegionSummaries identifyDigitTuples
+    type MonoidFor SimplifyDigitTuples a = RegionTuples a
+    type MonoidFinalizedFor SimplifyDigitTuples a = FinalTuples a
+    type SummVec SimplifyDigitTuples = VU.Vector
+    type SummMVec SimplifyDigitTuples = MVU.MVector
+    updateSummaries _ _ = mapRegionSummaries (withUsed . identifyDigitTuples)
     {-# INLINE updateSummaries #-}
-    simplify _ summs = setKnownTuples summs . applySummary id updateFromTuples gridLens summs
+    simplify _ summs = setKnownTuples summs . applySummary' updateFromTuples gridLens summs
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainTuples
     {-# NOINLINE explain #-}
-    summarize _ = digitLocations <. appending
+    summarize _ = digitLocations
     {-# INLINE summarize #-}
     simplifierName _ = "Locate tuples based on possible locations of digits"
 

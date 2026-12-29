@@ -314,7 +314,7 @@ boxIndexing =
         )
 {-# INLINE boxIndexing #-}
 
-data RegionIndicator = Row | Column | Box deriving (Eq, Ord, Generic, Enum)
+data RegionIndicator = Row | Column | Box deriving (Eq, Ord, Generic, Enum, Bounded)
 
 instance NFData RegionIndicator
 

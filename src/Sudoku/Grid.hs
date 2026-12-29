@@ -175,7 +175,7 @@ instance (TextShow a, Enum a, Bounded a) => Show (Tuple a) where
 
 data Grid a = Grid
     { _grid :: {-# UNPACK #-} !(VU.Vector (Cell a))
-    , _knownTuples :: !(S.Set (Tuple a))
+    , _knownTuples :: S.Set (Tuple a)
     , _contradictionSearched :: !(S.Set CellPos)
     , _isSolved :: !Bool
     , _isContradicted :: !Bool
