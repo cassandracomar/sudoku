@@ -84,6 +84,8 @@ program-options
                  -- -ddump-rules
                  -- -ddump-rule-firings
                  -- -ddump-rule-rewrites
+                 -ddump-to-file
+                 -ddump-simpl
                  -dno-typeable-binds
                  -dsuppress-coercions
                  -dsuppress-idinfo
@@ -95,4 +97,4 @@ program-options
                  -- -fprof-cafs
                  -- -threaded
                  -fomit-yields
-                 -g
+                 -- -g

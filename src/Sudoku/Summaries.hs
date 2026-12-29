@@ -273,14 +273,7 @@ possibilityCounting = ifolding (Identity . over _2 (ifoldlOf' poss (flip . M.ins
     poss = _Possibly . _CellSet . bsfolded . occursTooFew
 {-# INLINE possibilityCounting #-}
 
-newtype LocationAlignment a = LocationAlignment {locations :: M.MonoidalIntMap (V.Vector CellPos)}
-
-deriving via (M.MonoidalIntMap (V.Vector CellPos)) instance (Ord a) => Semigroup (LocationAlignment a)
-
-deriving via (M.MonoidalIntMap (V.Vector CellPos)) instance (Ord a) => Monoid (LocationAlignment a)
-
-makeLenses ''LocationAlignment
-makePrisms ''LocationAlignment
+type LocationAlignment a = BM.BitMap a (A.BS.BitSet a)
 
 newtype CellSummaries v a = CellSummaries {_byRegion :: v a}
 
@@ -658,17 +651,6 @@ countedKnowns ::
 countedKnowns = iconstantly $ ifolding (Identity . over _2 (BM.bitMapInto (_Known . digitCounting)))
 {-# INLINE countedKnowns #-}
 
--- | a `Fold` producing a map of digit locations within a region of the grid
-valueAlignment ::
-    forall a. (Enum a, Bounded a, Ord a) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (LocationAlignment a))
-valueAlignment = iconstantly $ ifolding (uncurry mk)
-  where
-    mk = (.) <$> (,) <*> allocateLocs >>>> Identity
-    allocateLocs loc cell =
-        LocationAlignment $
-            foldlOf' (_Possibly . _CellSet . bsfolded . from enumerated) (\r d -> M.insert d (V.singleton loc) r) M.empty cell
-{-# INLINE valueAlignment #-}
-
 type SummaryRecord m a = (Contradictions a, Union (CellSet a), m)
 
 ortho :: RegionIndicator -> CellPos -> Union (CellSet Word8)
@@ -840,19 +822,18 @@ testForContradictions !summs = mempty & testAcross Row . testAcross Column . tes
 then remove that digit from other possible locations along the rest of the intersecting traversal.
 -}
 digitLocationsAlignedOn ::
-    forall a.
-    (Enum a, Bounded a, VU.Unbox a, Ord a, TextShow a) =>
-    RegionIndicator -> Word8 -> LocationAlignment a -> Grid a -> Grid a
-digitLocationsAlignedOn ri i (LocationAlignment possibles) g = foldl' update g (digitRange @a)
+    forall a. (BM.Bucketed a a, TextShow a) => RegionIndicator -> Word8 -> LocationAlignment a -> Grid a -> Grid a
+digitLocationsAlignedOn ri i_ possibles g = foldl' update g (digitRange @a)
   where
+    i = fromIntegral i_
     l = case ri of
-        Row -> rowAt (fromIntegral i)
-        Column -> colAt (fromIntegral i)
-        Box -> boxAt (fromIntegral i)
+        Row -> rowAt i
+        Column -> colAt i
+        Box -> boxAt i
     check = \cases
-        Row d -> maybe False (allSame sameRow) (locs d)
-        Column d -> maybe False (allSame sameCol) (locs d)
-        Box d -> maybe False (allSame sameBox) (locs d)
+        Row d -> maybe False (allSame ri i sameRow) (locs d)
+        Column d -> maybe False (allSame ri i sameCol) (locs d)
+        Box d -> maybe False (allSame ri i sameBox) (locs d)
     locs d = possibles ^? ix d
     mkL ri' =
         folding
@@ -863,20 +844,22 @@ digitLocationsAlignedOn ri i (LocationAlignment possibles) g = foldl' update g (
                         Column -> colAt i' @\\ l
                         Box -> boxAt i' @\\ l
             )
+    cellPos = to A.BS.first . folded . from enumerated . to (+ 1) . to (ri,i,) . re _majorMinor . _2
     disjointInds d
-        | ri /= Row && check Row d = locs d ^? _Just . _head . _1 . mkL Row
-        | ri /= Column && check Column d = locs d ^? _Just . _head . _2 . mkL Column
-        | ri /= Box && check Box d = locs d ^? _Just . _head . _3 . mkL Box
+        | ri /= Row && check Row d = locs d ^? _Just . cellPos . _1 . mkL Row
+        | ri /= Column && check Column d = locs d ^? _Just . cellPos . _2 . mkL Column
+        | ri /= Box && check Box d = locs d ^? _Just . cellPos . _3 . mkL Box
         | otherwise = Nothing
-    update g' d = case disjointInds d of
+    update :: Grid a -> Int -> Grid a
+    update g' d = case disjointInds (toEnum d) of
         Just m -> removePossibilitiesOfOn (runIndexedTraversal m) (folded . enumerated) [d] g'
         Nothing -> g'
 {-# INLINE digitLocationsAlignedOn #-}
 
 simplifyFromDigitsAligned ::
     forall a.
-    (VU.Unbox a, Enum a, Bounded a, Ord a, TextShow a) =>
-    Lens' (Grid a) (VU.Vector (Cell a)) -> RegionSummaries V.Vector (LocationAlignment a) -> Grid a -> Grid a
+    (BM.Bucketed a a, TextShow a) =>
+    Lens' (Grid a) (VU.Vector (Cell a)) -> RegionSummaries VU.Vector (LocationAlignment a) -> Grid a -> Grid a
 simplifyFromDigitsAligned _ summs = flip (foldl' (\g (ri, i) -> digitLocationsAlignedOn ri i (summFor ri i) g)) wholeGridBySet
   where
     summFor ri i = summs ^. ix ri . ix i

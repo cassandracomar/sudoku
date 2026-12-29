@@ -4,6 +4,7 @@
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# LANGUAGE ViewPatterns #-}
+{-# OPTIONS_GHC -Wno-x-partial #-}
 
 module Sudoku.Grid where
 
@@ -235,10 +236,12 @@ indicesAcross Row r = [(r', c', b') | (r', c', b') <- allIndicesV, r == r']
 indicesAcross Column c = [(r', c', b') | (r', c', b') <- allIndicesV, c == c']
 indicesAcross Box b = [(r', c', b') | (r', c', b') <- allIndicesV, b == b']
 
-allSame :: (CellPos -> CellPos -> Bool) -> V.Vector CellPos -> Bool
-allSame p locs
-    | V.length locs > 0 = V.all (p (V.head locs)) locs
-    | otherwise = False
+allSame :: (Enum a, Bounded a) => RegionIndicator -> Int -> (CellPos -> CellPos -> Bool) -> A.BS.BitSet a -> Bool
+allSame ri i p minors
+    | A.BS.null minors = False
+    | otherwise = all (p (head locs)) locs -- safety: we already checked that the set we started from was non-empty
+  where
+    locs = minors ^.. bsfolded . to fromEnum . to (+ 1) . to (ri,i,) . re _majorMinor . _2
 
 sameBox :: CellPos -> CellPos -> Bool
 sameBox (_, _, b) (_, _, b') = b == b'

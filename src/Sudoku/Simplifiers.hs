@@ -11,6 +11,7 @@ import Data.Kind (Type)
 import Data.List (intercalate)
 import Data.Text.Lazy (Text)
 import Data.Utils (Into)
+import Data.Vector.Generic (Mutable)
 import Sudoku.Cell
 import Sudoku.Grid (
     Grid,
@@ -51,7 +52,6 @@ import Sudoku.Summaries (
     updateFromHiddenSingles,
     updateFromKnowns,
     updateFromNakedSingles,
-    valueAlignment,
  )
 import Sudoku.Tuples (
     FinalTuples,
@@ -67,11 +67,8 @@ import TextShow (Builder, TextShow (showb), toLazyText, unlinesB)
 
 import Data.HashSet qualified as HS
 import Data.Text.Lazy.IO qualified as T
-import Data.Vector qualified as MV
-import Data.Vector qualified as V
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Unboxed qualified as VU
-import Data.Vector.Unboxed.Mutable qualified as MVU
 
 data SimplifierResult s a
     = Contradicted
@@ -101,8 +98,6 @@ class (VU.Unbox a, Enum a, Ord a, TextShow a, HasGrid s) => Simplifier f (s :: T
 
     type SummVec f :: Type -> Type
 
-    type SummMVec f :: Type -> Type -> Type
-
     -- | apply the monoidal `RegionSummaries` to the `Grid`
     simplify :: f -> RegionSummaries (SummVec f) (MonoidFinalizedFor f a) -> s a -> s a
 
@@ -110,7 +105,7 @@ class (VU.Unbox a, Enum a, Ord a, TextShow a, HasGrid s) => Simplifier f (s :: T
     explain :: (TextShow a) => f -> s a -> RegionSummaries (SummVec f) (MonoidFinalizedFor f a) -> [ExplainDesc a]
 
     -- | collect a monoidal summary for this step -- this summary will be collated into `RegionSummaries` and provided to `simplify`
-    summarize :: f -> Fold (CellPos, Cell a) (AcrossRegion (Into (SummMVec f) (MonoidFor f a)))
+    summarize :: f -> Fold (CellPos, Cell a) (AcrossRegion (Into (Mutable (SummVec f)) (MonoidFor f a)))
 
     -- | friendly description of this simplifier's algorithm
     simplifierName :: f -> Builder
@@ -171,7 +166,7 @@ type SimplifierConstraint f (s :: Type -> Type) a =
     , ValueConstraint a
     , HasGrid s
     , VG.Vector (SummVec f) (MonoidFor f a)
-    , SummMVec f ~ VG.Mutable (SummVec f)
+    , Mutable (SummVec f) ~ VG.Mutable (SummVec f)
     )
 
 {- | Existential wrapper holding a simplifier. provides type-directed dispatch to the execution function for a simplifier along with a token
@@ -198,7 +193,7 @@ collectSummaries ::
     forall f (s :: Type -> Type) a.
     (SimplifierConstraint f s a) =>
     f -> s a -> Summary (SummVec f) (MonoidFor f a) a
-collectSummaries f = summarizeWithContradictions @(SummMVec f) @(SummVec f) (gridLens . cells) (summarize @_ @s f)
+collectSummaries f = summarizeWithContradictions @(Mutable (SummVec f)) @(SummVec f) (gridLens . cells) (summarize @_ @s f)
 
 fullSimplifyStep :: forall f s a. (SimplifierConstraint f s a) => f -> s a -> SimplifierResult s a
 fullSimplifyStep f g
@@ -216,7 +211,6 @@ fullSimplifyStep f g
 instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyKnowns s a where
     type MonoidFor SimplifyKnowns a = Union (CellSet a)
     type SummVec SimplifyKnowns = VU.Vector
-    type SummMVec SimplifyKnowns = MVU.MVector
 
     updateSummaries _ _ = id
     {-# INLINE updateSummaries #-}
@@ -231,7 +225,6 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyKnowns s a where
 instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyNakedSingles s a where
     type MonoidFor SimplifyNakedSingles a = Union (CellSet a)
     type SummVec SimplifyNakedSingles = VU.Vector
-    type SummMVec SimplifyNakedSingles = MVU.MVector
 
     updateSummaries _ _ = id
     {-# INLINE updateSummaries #-}
@@ -247,7 +240,6 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a 
     type MonoidFor SimplifyHiddenSingles a = Seen a
     type MonoidFinalizedFor SimplifyHiddenSingles a = Union (CellSet a)
     type SummVec SimplifyHiddenSingles = VU.Vector
-    type SummMVec SimplifyHiddenSingles = MVU.MVector
     updateSummaries _ _ = mapRegionSummaries mkHiddenSinglesUpd
     {-# INLINE updateSummaries #-}
 
@@ -262,14 +254,13 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a 
 instance (ValueConstraint a) => Simplifier SimplifyPointing Grid a where
     type MonoidFor SimplifyPointing a = LocationAlignment a
     type MonoidFinalizedFor SimplifyPointing a = LocationAlignment a
-    type SummVec SimplifyPointing = V.Vector
-    type SummMVec SimplifyPointing = MV.MVector
+    type SummVec SimplifyPointing = VU.Vector
     updateSummaries _ _ = id
     {-# INLINE updateSummaries #-}
     simplify _ = simplifyFromDigitsAligned gridLens
     {-# INLINE simplify #-}
     explain _ _ _ = [LookedForPointing]
-    summarize _ = valueAlignment <. appending
+    summarize _ = digitLocations
     {-# INLINE summarize #-}
     simplifierName _ = "(Pointing) Remove possibilities by locating alignment of values"
 
@@ -277,7 +268,6 @@ instance (ValueConstraint a) => Simplifier SimplifyCellTuples Grid a where
     type MonoidFor SimplifyCellTuples a = RegionTuples a
     type MonoidFinalizedFor SimplifyCellTuples a = FinalTuples a
     type SummVec SimplifyCellTuples = VU.Vector
-    type SummMVec SimplifyCellTuples = MVU.MVector
     updateSummaries _ _ = mapRegionSummaries (withUsed . identifyCellTuples)
     {-# INLINE updateSummaries #-}
     simplify _ summs = setKnownTuples summs . applySummary' updateFromTuples gridLens summs
@@ -292,7 +282,6 @@ instance (ValueConstraint a) => Simplifier SimplifyDigitTuples Grid a where
     type MonoidFor SimplifyDigitTuples a = RegionTuples a
     type MonoidFinalizedFor SimplifyDigitTuples a = FinalTuples a
     type SummVec SimplifyDigitTuples = VU.Vector
-    type SummMVec SimplifyDigitTuples = MVU.MVector
     updateSummaries _ _ = mapRegionSummaries (withUsed . identifyDigitTuples)
     {-# INLINE updateSummaries #-}
     simplify _ summs = setKnownTuples summs . applySummary' updateFromTuples gridLens summs
@@ -311,7 +300,7 @@ cheapSimplifiers' =
     [ [mkSimplify SimplifyHiddenSingles]
     , [mkSimplify SimplifyNakedSingles]
     ]
-{-# SPECIALIZE cheapSimplifiers' :: [[Simplify Grid Digit]] #-}
+{-# SPECIALIZE cheapSimplifiers' @Digit #-}
 
 expensiveSimplifiers :: (ValueConstraint a) => [Simplify Grid a]
 expensiveSimplifiers =
@@ -319,21 +308,21 @@ expensiveSimplifiers =
     , mkSimplify SimplifyCellTuples
     , mkSimplify SimplifyDigitTuples
     ]
-{-# SPECIALIZE expensiveSimplifiers :: [Simplify Grid Digit] #-}
+{-# SPECIALIZE expensiveSimplifiers @Digit #-}
 
 interleavedSteps :: (ValueConstraint a) => [Simplify Grid a]
 interleavedSteps = [mkSimplify SimplifyKnowns]
-{-# SPECIALIZE interleavedSteps :: [Simplify Grid Digit] #-}
+{-# SPECIALIZE interleavedSteps @Digit #-}
 
 orderSimplifiers :: (ValueConstraint a) => [[Simplify Grid a]] -> [Simplify Grid a]
 orderSimplifiers = (interleavedSteps <>) . intercalate interleavedSteps
-{-# SPECIALIZE orderSimplifiers :: [[Simplify Grid Digit]] -> [Simplify Grid Digit] #-}
+{-# SPECIALIZE orderSimplifiers @Digit #-}
 
 cheapSimplifiers :: (ValueConstraint a) => [Simplify Grid a]
 cheapSimplifiers = orderSimplifiers cheapSimplifiers'
-{-# SPECIALIZE cheapSimplifiers :: [Simplify Grid Digit] #-}
+{-# SPECIALIZE cheapSimplifiers @Digit #-}
 
 -- | run the provided simplifier on the given `Grid`
 runSimplifierPure :: (ValueConstraint a) => Simplify Grid a -> Grid a -> SimplifierResult Grid a
 runSimplifierPure = simplifier
-{-# SPECIALIZE runSimplifierPure :: Simplify Grid Digit -> Grid Digit -> SimplifierResult Grid Digit #-}
+{-# SPECIALIZE runSimplifierPure @Digit #-}
