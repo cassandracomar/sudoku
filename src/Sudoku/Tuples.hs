@@ -11,6 +11,7 @@ import Sudoku.Cell (
     CellPos,
     Digit (..),
     RegionIndicator (..),
+    locIdx,
     mkCell,
     mkKnown,
     _CellSet,
@@ -22,7 +23,6 @@ import Sudoku.Summaries (
     ExplainDesc (TupleDesc),
     RegionSummaries,
     byRegion,
-    enumerated,
  )
 
 import Data.BitMap qualified as BM
@@ -108,10 +108,6 @@ identifyDigitTuples valid = BM.fromList [(c, ds) | (ds, cells') <- identifyAllTu
 
 explainTuples :: (BM.Bucketed a a) => RegionIndicator -> Int -> FinalTuples a -> [ExplainDesc a]
 explainTuples ri i (_, m) = [TupleDesc ri (i + 1) cells' ds | Tuple _ _ cells' ds <- regionTuples ri (i + 1) m]
-
--- | convert a `CellPos` to its index within its region.
-locIdx :: (Enum a) => CellPos -> RegionIndicator -> a
-locIdx loc ri = (ri, loc) ^. _majorMinor . _3 . to (+ negate 1) . enumerated
 
 -- | determine if a given `Cell` is contained within the provided `Tuple`
 cellInTuple :: (Enum a, Bounded a) => CellPos -> Tuple a -> Bool

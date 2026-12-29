@@ -365,6 +365,15 @@ _majorMinor :: Iso' (RegionIndicator, CellPos) (RegionIndicator, Int, Int)
 _majorMinor = iso (uncurry majorMinor) fromMajorMinor
 {-# INLINE _majorMinor #-}
 
+enumerated :: (Enum a) => Iso' Int a
+enumerated = iso toEnum fromEnum
+{-# INLINE enumerated #-}
+
+-- | convert a `CellPos` to its index within its region.
+locIdx :: (Enum a) => CellPos -> RegionIndicator -> a
+locIdx loc ri = (ri, loc) ^. _majorMinor . _3 . to (+ negate 1) . enumerated
+{-# INLINE locIdx #-}
+
 makeLenses ''CellSet
 makePrisms ''CellSet
 makeLenses ''A.BS.BitSet

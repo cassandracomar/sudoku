@@ -21,6 +21,7 @@ import Sudoku.Grid (
     grid,
     printVerbose,
  )
+import Sudoku.Pointing (Removals, explainPointing, pointingRemovals, updateFromPointing)
 import Sudoku.Summaries (
     AcrossRegion,
     ContradictionDesc,
@@ -45,7 +46,6 @@ import Sudoku.Summaries (
     mapRegionSummaries,
     mkHiddenSinglesUpd,
     possibilities,
-    simplifyFromDigitsAligned,
     singlePossibility,
     summarizeWithContradictions,
     testForContradictions,
@@ -166,7 +166,6 @@ type SimplifierConstraint f (s :: Type -> Type) a =
     , ValueConstraint a
     , HasGrid s
     , VG.Vector (SummVec f) (MonoidFor f a)
-    , Mutable (SummVec f) ~ VG.Mutable (SummVec f)
     )
 
 {- | Existential wrapper holding a simplifier. provides type-directed dispatch to the execution function for a simplifier along with a token
@@ -253,13 +252,13 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a 
 
 instance (ValueConstraint a) => Simplifier SimplifyPointing Grid a where
     type MonoidFor SimplifyPointing a = LocationAlignment a
-    type MonoidFinalizedFor SimplifyPointing a = LocationAlignment a
+    type MonoidFinalizedFor SimplifyPointing a = Removals a
     type SummVec SimplifyPointing = VU.Vector
-    updateSummaries _ _ = id
+    updateSummaries _ _ = pointingRemovals
     {-# INLINE updateSummaries #-}
-    simplify _ = simplifyFromDigitsAligned gridLens
+    simplify _ = applySummary' updateFromPointing gridLens
     {-# INLINE simplify #-}
-    explain _ _ _ = [LookedForPointing]
+    explain _ g = explainSummary (explainPointing g)
     summarize _ = digitLocations
     {-# INLINE summarize #-}
     simplifierName _ = "(Pointing) Remove possibilities by locating alignment of values"

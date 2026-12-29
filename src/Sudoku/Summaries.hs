@@ -20,7 +20,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Default (Default (def))
 import Data.Functor (($>))
 import Data.Hashable (Hashable)
-import Data.List (sort)
+import Data.List (intersperse, sort)
 import Data.Monoid (Sum (..))
 import Data.Utils (Into (..), append, (>>>>))
 import Data.Vector.Generic.Lens (vectorIx, vectorTraverse)
@@ -34,20 +34,7 @@ import GHC.TypeLits (Nat, natVal)
 import GHC.TypeLits.Singletons (KnownNat)
 import Language.Haskell.TH.Syntax (Lift (..))
 import Sudoku.Cell
-import Sudoku.Grid (
-    Grid,
-    allIndicesV,
-    allSame,
-    boxAt,
-    colAt,
-    ensure,
-    removePossibilitiesOfOn,
-    rowAt,
-    sameBox,
-    sameCol,
-    sameRow,
-    (@\\),
- )
+import Sudoku.Grid (allIndicesV, ensure)
 import TextShow (TextShow (showb), toString)
 import TextShow.Data.List (showbListWith)
 
@@ -502,7 +489,7 @@ data ExplainDesc a
     = AlreadyKnown !RegionIndicator !Int !(A.BS.BitSet a)
     | SinglePoss !RegionIndicator !Int !a
     | SingleLoc !RegionIndicator !Int !(A.BS.BitSet a)
-    | LookedForPointing
+    | PointingDesc !a ![(RegionIndicator, Int)] !RegionIndicator !Int ![CellPos]
     | TupleDesc !RegionIndicator !Int !(A.BS.BitSet a) !(A.BS.BitSet a)
     deriving (Eq, Ord, Generic)
 
@@ -510,7 +497,21 @@ instance (TextShow a, Enum a, Bounded a) => TextShow (ExplainDesc a) where
     showb (AlreadyKnown ri i cs) = "In " <> showb ri <> " " <> showb (i + 1) <> ": " <> showb (A.BS.toList cs) <> " are already known."
     showb (SinglePoss ri i d) = "In  " <> showb ri <> " " <> showb (i + 1) <> ": cell can only take a single value, " <> showb d
     showb (SingleLoc ri i cs) = "Hidden Single in " <> showb ri <> " " <> showb (i + 1) <> ": " <> showb (A.BS.toList cs)
-    showb LookedForPointing = "Looked for Pointing"
+    showb (PointingDesc d srcs ri i locs) =
+        "Pointing: "
+            <> showb d
+            <> " in "
+            <> sources
+            <> " can only go in "
+            <> showb ri
+            <> " "
+            <> showb i
+            <> ", so remove it from "
+            <> showbListWith showLocB locs
+      where
+        sources
+            | null srcs = "several regions"
+            | otherwise = mconcat (intersperse " and " [showb s <> " " <> showb n | (s, n) <- srcs])
     showb (TupleDesc ri i locs cs) =
         "Found Tuple {cells="
             <> showbListWith (showLocB . toCellPos i . fromEnum) (A.BS.toList locs)
@@ -593,10 +594,6 @@ explainHiddenSingles ri i (Union (CellSet singles))
     | A.BS.null singles = []
     | otherwise = [SingleLoc ri i singles]
 {-# INLINE explainHiddenSingles #-}
-
-enumerated :: (Enum a) => Iso' Int a
-enumerated = iso toEnum fromEnum
-{-# INLINE enumerated #-}
 
 type AcrossRegion m = RegionIndicator -> Word8 -> m
 
@@ -817,54 +814,6 @@ testForContradictions !summs = mempty & testAcross Row . testAcross Column . tes
   where
     testAcross !ri !e = VU.ifoldl' (regionalContradictionsTest ri) e (summs ^. ix ri . byRegion)
 {-# INLINE testForContradictions #-}
-
-{- | if the possible locations for a digit within a set are aligned on intersecting sets (i.e. 2 only has two locations within a box and they're in the same column),
-then remove that digit from other possible locations along the rest of the intersecting traversal.
--}
-digitLocationsAlignedOn ::
-    forall a. (BM.Bucketed a a, TextShow a) => RegionIndicator -> Word8 -> LocationAlignment a -> Grid a -> Grid a
-digitLocationsAlignedOn ri i_ possibles g = foldl' update g (digitRange @a)
-  where
-    i = fromIntegral i_
-    l = case ri of
-        Row -> rowAt i
-        Column -> colAt i
-        Box -> boxAt i
-    check = \cases
-        Row d -> maybe False (allSame ri i sameRow) (locs d)
-        Column d -> maybe False (allSame ri i sameCol) (locs d)
-        Box d -> maybe False (allSame ri i sameBox) (locs d)
-    locs d = possibles ^? ix d
-    mkL ri' =
-        folding
-            ( \i' ->
-                Identity $
-                    g & case ri' of
-                        Row -> rowAt i' @\\ l
-                        Column -> colAt i' @\\ l
-                        Box -> boxAt i' @\\ l
-            )
-    cellPos = to A.BS.first . folded . from enumerated . to (+ 1) . to (ri,i,) . re _majorMinor . _2
-    disjointInds d
-        | ri /= Row && check Row d = locs d ^? _Just . cellPos . _1 . mkL Row
-        | ri /= Column && check Column d = locs d ^? _Just . cellPos . _2 . mkL Column
-        | ri /= Box && check Box d = locs d ^? _Just . cellPos . _3 . mkL Box
-        | otherwise = Nothing
-    update :: Grid a -> Int -> Grid a
-    update g' d = case disjointInds (toEnum d) of
-        Just m -> removePossibilitiesOfOn (runIndexedTraversal m) (folded . enumerated) [d] g'
-        Nothing -> g'
-{-# INLINE digitLocationsAlignedOn #-}
-
-simplifyFromDigitsAligned ::
-    forall a.
-    (BM.Bucketed a a, TextShow a) =>
-    Lens' (Grid a) (VU.Vector (Cell a)) -> RegionSummaries VU.Vector (LocationAlignment a) -> Grid a -> Grid a
-simplifyFromDigitsAligned _ summs = flip (foldl' (\g (ri, i) -> digitLocationsAlignedOn ri i (summFor ri i) g)) wholeGridBySet
-  where
-    summFor ri i = summs ^. ix ri . ix i
-    wholeGridBySet =
-        [(ri, i + 1) | ri <- [Row, Column, Box], i <- digitRange @a]
 
 {-# RULES
 "unionWith/tipR" forall f t1. MS.unionWithKey f t1 MM.Nil = t1
