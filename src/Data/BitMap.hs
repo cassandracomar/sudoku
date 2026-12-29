@@ -21,6 +21,7 @@ import Control.Lens (
     foldlMOf,
     ifoldlMOf,
     ifoldring,
+    iforOf_,
     lens,
     makeLenses,
     makePrisms,
@@ -35,8 +36,8 @@ import Data.Kind (Constraint, Type)
 import Data.Monoid (Sum (..))
 import Data.Ord.Singletons (SOrd)
 import Data.Singletons.Base.Enum (PBounded (..), SEnum (sFromEnum))
-import Data.Utils ((>>>>))
-import Data.Vector.Unboxed (As, IsoUnbox (..))
+import Data.Utils (Into (..), (>>>>))
+import Data.Vector.Unboxed (As, IsoUnbox (..), MVector (MV_2))
 import Data.Word (Word16)
 import GHC.Generics (Generic)
 import GHC.TypeLits (Nat, type (+), type (<=))
@@ -80,7 +81,7 @@ makePrisms ''BitMap
 makeLenses ''BitMap
 
 instance (Eq v, Bucketed k v) => Eq (BitMap k v) where
-    (BitMap bm1 ks1) == (BitMap bm2 ks2) = ks1 == ks2 && bm1 == bm2
+    bm1@(BitMap _ ks1) == bm2@(BitMap _ ks2) = ks1 == ks2 && BS.foldr (\k rest -> bm1 ! k == bm2 ! k && rest) True ks1
 
 instance (Ord v, Bucketed k v) => Ord (BitMap k v) where
     (BitMap bm1 ks1) `compare` (BitMap bm2 ks2) = foldMapOf BS.bsfolded comp (ks1 `BS.union` ks2)
@@ -154,6 +155,27 @@ toKey ::
     (SingKind k, SEnum k, SBounded k, SOrd k, KnownNat (BucketCount (Demote k))) =>
     Demote k -> Finite (BucketCount (Demote k))
 toKey k = enumToFinite k
+
+-- MV_Sized isn't exported, but it is a newtype, so this is sound
+buckets :: VU.MVector s (VSU.Vector n v) -> VU.MVector s v
+buckets = unsafeCoerce
+
+-- | append an `IndexedFold` monoidally into an `VU.MVector` of `BitMap`s
+bitMapInto ::
+    forall k v s.
+    (Bucketed k v, Semigroup v) =>
+    IndexedFold k s v -> s -> Into VU.MVector (BitMap k v)
+bitMapInto l s = Into \(MV_BitMap (MV_2 _ bs ks)) i ->
+    iforOf_ l s \k x -> do
+        let j = i * n + fromEnum k
+        seen <- MVU.unsafeRead ks i
+        if BS.member k seen
+            then MVU.unsafeModify (buckets bs) (<> x) j
+            else do
+                MVU.unsafeWrite (buckets bs) j x
+                MVU.unsafeWrite ks i (BS.insert k seen)
+  where
+    n = fromEnum (maxBound @k) + 1
 
 {-# INLINE [4] insertWith #-}
 insertWith :: forall k v. (Bucketed k v) => (v -> v -> v) -> k -> v -> BitMap k v -> BitMap k v

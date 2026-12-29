@@ -11,6 +11,7 @@ import Data.Kind (Type)
 import Data.List (intercalate)
 import Data.Monoid (Sum)
 import Data.Text.Lazy (Text)
+import Data.Utils (Into)
 import Data.Word (Word16)
 import Sudoku.Cell
 import Sudoku.Grid (
@@ -31,6 +32,7 @@ import Sudoku.Summaries (
     Summary,
     Union,
     ValueConstraint,
+    appending,
     applySummary,
     checkSolved,
     countedPoss,
@@ -69,7 +71,6 @@ import Data.Text.Lazy.IO qualified as T
 import Data.Vector qualified as MV
 import Data.Vector qualified as V
 import Data.Vector.Generic qualified as VG
-import Data.Vector.Generic.Mutable qualified as MVG
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as MVU
 import Data.Word16Set qualified as BS
@@ -111,7 +112,7 @@ class (VU.Unbox a, Enum a, Ord a, TextShow a, HasGrid s) => Simplifier f (s :: T
     explain :: (TextShow a) => f -> s a -> RegionSummaries (SummVec f) (MonoidFinalizedFor f a) -> [ExplainDesc a]
 
     -- | collect a monoidal summary for this step -- this summary will be collated into `RegionSummaries` and provided to `simplify`
-    summarize :: f -> Fold (CellPos, Cell a) (AcrossRegion (MonoidFor f a))
+    summarize :: f -> Fold (CellPos, Cell a) (AcrossRegion (Into (SummMVec f) (MonoidFor f a)))
 
     -- | friendly description of this simplifier's algorithm
     simplifierName :: f -> Builder
@@ -172,7 +173,7 @@ type SimplifierConstraint f (s :: Type -> Type) a =
     , ValueConstraint a
     , HasGrid s
     , VG.Vector (SummVec f) (MonoidFor f a)
-    , MVG.MVector (SummMVec f) (MonoidFor f a)
+    , SummMVec f ~ VG.Mutable (SummVec f)
     )
 
 {- | Existential wrapper holding a simplifier. provides type-directed dispatch to the execution function for a simplifier along with a token
@@ -225,7 +226,7 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyKnowns s a where
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainKnowns
     {-# NOINLINE explain #-}
-    summarize _ = knowns
+    summarize _ = knowns <. appending
     {-# INLINE summarize #-}
     simplifierName _ = "Remove Knowns from possible cell values"
 
@@ -240,7 +241,7 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyNakedSingles s a w
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainNakedSingles
     {-# NOINLINE explain #-}
-    summarize _ = singlePossibility
+    summarize _ = singlePossibility <. appending
     {-# INLINE summarize #-}
     simplifierName _ = "(Naked Single) Set cells with just one option to Known"
 
@@ -255,7 +256,7 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a 
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainHiddenSingles
     {-# NOINLINE explain #-}
-    summarize _ = countedPoss
+    summarize _ = countedPoss <. appending
     {-# INLINE summarize #-}
     simplifierName _ = "(Hidden Single) Place digit with just one location"
 
@@ -269,7 +270,7 @@ instance (ValueConstraint a) => Simplifier SimplifyPointing Grid a where
     simplify _ = simplifyFromDigitsAligned gridLens
     {-# INLINE simplify #-}
     explain _ _ _ = [LookedForPointing]
-    summarize _ = valueAlignment
+    summarize _ = valueAlignment <. appending
     {-# INLINE summarize #-}
     simplifierName _ = "(Pointing) Remove possibilities by locating alignment of values"
 
@@ -284,7 +285,7 @@ instance (ValueConstraint a) => Simplifier SimplifyCellTuples Grid a where
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainTuples
     {-# NOINLINE explain #-}
-    summarize _ = possibilities
+    summarize _ = possibilities <. appending
     {-# INLINE summarize #-}
     simplifierName _ = "Locate tuples based on possible values of cells"
 
@@ -299,7 +300,7 @@ instance (ValueConstraint a) => Simplifier SimplifyDigitTuples Grid a where
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainTuples
     {-# NOINLINE explain #-}
-    summarize _ = digitLocations
+    summarize _ = digitLocations <. appending
     {-# INLINE summarize #-}
     simplifierName _ = "Locate tuples based on possible locations of digits"
 

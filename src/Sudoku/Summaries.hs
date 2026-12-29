@@ -22,9 +22,9 @@ import Data.Functor (($>))
 import Data.Hashable (Hashable)
 import Data.List (sort)
 import Data.Monoid (Sum (..))
-import Data.Utils ((>>>>))
+import Data.Utils (Into (..), append, (>>>>))
 import Data.Vector.Generic.Lens (vectorIx, vectorTraverse)
-import Data.Vector.Unboxed (IsoUnbox)
+import Data.Vector.Unboxed (IsoUnbox, MVector (MV_3))
 import Data.Word (Word16, Word8)
 import Data.Word16Set (bsfolded)
 import GHC.Base (inline)
@@ -311,6 +311,21 @@ instance (Ord a, BM.Bucketed a a) => Monoid (Contradictions a) where
     mempty = Contradictions mempty mempty mempty
     {-# INLINE mempty #-}
 
+intoPoss ::
+    Into VU.MVector (BM.BitMap a (Union (CellSet Word8)))
+    -> Into VU.MVector (Contradictions a)
+intoPoss (Into f) = Into \(MV_Contradictions (MV_3 _ _ ps _)) i -> f ps i
+
+intoKnown ::
+    Into VU.MVector (BM.BitMap a (Sum Int))
+    -> Into VU.MVector (Contradictions a)
+intoKnown (Into f) = Into \(MV_Contradictions (MV_3 _ _ _ ks)) i -> f ks i
+
+intoEmpty ::
+    Into VU.MVector (Union (CellSet Word8))
+    -> Into VU.MVector (Contradictions a)
+intoEmpty (Into f) = Into \(MV_Contradictions (MV_3 _ es _ _)) i -> f es i
+
 makeLenses ''Contradictions
 
 data RegionSummaries v a = RegionSummaries
@@ -384,11 +399,11 @@ addToSummary ::
     (Monoid m, MVG.MVector v m) =>
     CellPos
     -> (v (MVG.PrimState (ST s)) m, v (MVG.PrimState (ST s)) m, v (MVG.PrimState (ST s)) m)
-    -> AcrossRegion m
+    -> AcrossRegion (Into v m)
     -> ST s (v (MVG.PrimState (ST s)) m, v (MVG.PrimState (ST s)) m, v (MVG.PrimState (ST s)) m)
 addToSummary (r, c, b) (rs, cs, bs) m = upd Row rs r *> upd Column cs c *> upd Box bs b $> (rs, cs, bs)
   where
-    upd ri vs i = MVG.modify vs (<> m ri i) (fromIntegral i - 1)
+    upd ri vs i = runInto (m ri i) vs (fromIntegral i - 1)
 {-# INLINE addToSummary #-}
 
 {- | produce a summary for an entire grid. takes the `Grid` vector and a function that maps each `Cell` to three Monoidal summary types, carrying an index that
@@ -401,9 +416,9 @@ summaryOf ::
     ( Monoid m1
     , Monoid m2
     , Monoid m3
-    , MVG.MVector mv1 m1
-    , MVG.MVector mv2 m2
-    , MVG.MVector mv3 m3
+    , mv1 ~ VG.Mutable v1
+    , mv2 ~ VG.Mutable v2
+    , mv3 ~ VG.Mutable v3
     , Enum a
     , Bounded a
     , VG.Vector v1 m1
@@ -411,9 +426,9 @@ summaryOf ::
     , VG.Vector v3 m3
     ) =>
     IndexedFold CellPos s c
-    -> Fold c (AcrossRegion m1)
-    -> Fold c (AcrossRegion m2)
-    -> Fold c (AcrossRegion m3)
+    -> Fold c (AcrossRegion (Into mv1 m1))
+    -> Fold c (AcrossRegion (Into mv2 m2))
+    -> Fold c (AcrossRegion (Into mv3 m3))
     -> s
     -> (RegionSummaries v1 m1, RegionSummaries v2 m2, RegionSummaries v3 m3)
 summaryOf l m1 m2 m3 s = runST $ initialize3x3 >>= flip (ifoldlMOf l ins) s >>= mkSumms
@@ -606,6 +621,12 @@ iconstantly :: (Monoid m) => IndexedFold i (i, s) m -> IndexedFold i (i, s) (Acr
 iconstantly l = ifolding @Identity (\(i, s) -> pure (i, const (const (foldOf l (i, s)))))
 {-# INLINE iconstantly #-}
 
+appending ::
+    (MVG.MVector mv m, Semigroup m) =>
+    Getter (AcrossRegion m) (AcrossRegion (Into mv m))
+appending = to (>>>> append)
+{-# INLINE appending #-}
+
 -- | a `Fold` that tabulates the values already `Known` across the `Cell`'s `Row`/`Column`/`Box`
 knowns ::
     (Enum a, Bounded a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Union (CellSet a)))
@@ -639,8 +660,8 @@ this should never exceed 1!
 -}
 countedKnowns ::
     (Enum a, Bounded a, KnownNat (BM.BucketCount a), Ord a, VU.IsoUnbox a Word16) =>
-    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (BM.BitMap a (Sum Int)))
-countedKnowns = iconstantly $ ifolding (Identity . over _2 (BM.bitMapOf (_Known . digitCounting)))
+    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Into MVU.MVector (BM.BitMap a (Sum Int))))
+countedKnowns = iconstantly $ ifolding (Identity . over _2 (BM.bitMapInto (_Known . digitCounting)))
 {-# INLINE countedKnowns #-}
 
 -- | a `Fold` producing a map of digit locations within a region of the grid
@@ -664,9 +685,9 @@ because this operator folds down to `Monoid`s on both sides of the pair, the val
 `Traversal` -- it produces a single paired value for every element of the parent `Traversal`.
 -}
 (<|.|>) ::
-    (Monoid m, Monoid m') =>
-    Fold (i, s) (AcrossRegion m) -> Fold (i, s) (AcrossRegion m') -> IndexedFold i (i, s) (AcrossRegion (m, m'))
-m <|.|> m' = ifolding @Identity (\(i, s) -> pure (i, \ri i' -> (foldOf m (i, s) ri i', foldOf m' (i, s) ri i')))
+    (Monoid m) =>
+    Fold (i, s) (AcrossRegion m) -> Fold (i, s) (AcrossRegion m) -> IndexedFold i (i, s) (AcrossRegion m)
+m <|.|> m' = ifolding @Identity (\(i, s) -> pure (i, foldOf m (i, s) <> foldOf m' (i, s)))
 {-# INLINE (<|.|>) #-}
 
 infixr 8 <|.|>
@@ -675,9 +696,9 @@ infixr 8 <|.|>
 the left.
 -}
 (|.>) ::
-    (Monoid m, Monoid m') =>
-    Fold s (AcrossRegion m) -> Fold (i, s) (AcrossRegion m') -> IndexedFold i (i, s) (AcrossRegion (m, m'))
-m |.> m' = ifolding @Identity (\(i, s) -> pure (i, \ri i' -> (foldOf m s ri i', foldOf m' (i, s) ri i')))
+    (Monoid m) =>
+    Fold s (AcrossRegion m) -> Fold (i, s) (AcrossRegion m) -> IndexedFold i (i, s) (AcrossRegion m)
+m |.> m' = ifolding @Identity (\(i, s) -> pure (i, foldOf m s <> foldOf m' (i, s)))
 {-# INLINE (|.>) #-}
 
 infixr 9 |.>
@@ -686,9 +707,9 @@ infixr 9 |.>
 the right.
 -}
 (<.|) ::
-    (Monoid m, Monoid m') =>
-    Fold (i, s) (AcrossRegion m) -> Fold s (AcrossRegion m') -> IndexedFold i (i, s) (AcrossRegion (m, m'))
-m <.| m' = ifolding @Identity (\(i, s) -> pure (i, \ri i' -> (foldOf m (i, s) ri i', foldOf m' s ri i')))
+    (Monoid m) =>
+    Fold (i, s) (AcrossRegion m) -> Fold s (AcrossRegion m) -> IndexedFold i (i, s) (AcrossRegion m)
+m <.| m' = ifolding @Identity (\(i, s) -> pure (i, foldOf m (i, s) <> foldOf m' s))
 {-# INLINE (<.|) #-}
 
 infixr 9 <.|
@@ -697,9 +718,9 @@ infixr 9 <.|
 both sides.
 -}
 (|.|) ::
-    (Monoid m, Monoid m') =>
-    Fold s (AcrossRegion m) -> Fold s (AcrossRegion m') -> IndexedFold i (i, s) (AcrossRegion (m, m'))
-m |.| m' = ifolding @Identity (\(i, s) -> pure (i, \ri i' -> (foldOf m s ri i', foldOf m' s ri i')))
+    (Monoid m) =>
+    Fold s (AcrossRegion m) -> Fold s (AcrossRegion m) -> IndexedFold i (i, s) (AcrossRegion m)
+m |.| m' = ifolding @Identity (\(i, s) -> pure (i, foldOf m s <> foldOf m' s))
 {-# INLINE (|.|) #-}
 
 infixr 8 |.|
@@ -715,21 +736,22 @@ ortho' :: (Enum a, Bounded a) => RegionIndicator -> CellPos -> A.BS.BitSet a
 ortho' ri loc = (ri, loc) ^. _majorMinor . _3 . to (+ negate 1) . enumerated & A.BS.singleton
 
 noPossibilities ::
-    (Enum a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Union (CellSet Word8)))
+    (Enum a, VU.IsoUnbox a Word16) =>
+    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Into MVU.MVector (Union (CellSet Word8))))
 noPossibilities = ifolding @Maybe (\(loc, cell) -> (loc, mk loc) <$ ensure cond cell)
   where
-    mk = flip ortho >>>> const
+    mk = flip ortho >>>> const . append
     cond = (&&) <$> is (_Possibly . _CellSet . filtered (== mempty)) <*> isn't _Known
 {-# INLINE noPossibilities #-}
 
 possibilitiesWithLoc ::
     forall a.
     (Enum a, Bounded a, Ord a, KnownNat (BM.BucketCount a)) =>
-    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (BM.BitMap a (Union (CellSet Word8))))
+    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Into MVU.MVector (BM.BitMap a (Union (CellSet Word8)))))
 possibilitiesWithLoc = ifolding (\(loc, cell) -> Identity (loc, posses loc cell))
   where
-    posses :: CellPos -> Cell a -> RegionIndicator -> Word8 -> BM.BitMap a (Union (CellSet Word8))
-    posses loc cell ri = const $ BM.bitMapOf (_Possibly . _CellSet . bsfolded . ito (,ortho ri loc)) cell
+    posses :: CellPos -> Cell a -> RegionIndicator -> Word8 -> Into MVU.MVector (BM.BitMap a (Union (CellSet Word8)))
+    posses loc cell ri = const $ BM.bitMapInto (_Possibly . _CellSet . bsfolded . ito (,ortho ri loc)) cell
 {-# INLINE possibilitiesWithLoc #-}
 
 digitLocations ::
@@ -755,10 +777,14 @@ possibilities = ifolding (\(loc, cell) -> Identity (loc, posses loc cell))
 
 contradictions ::
     (Enum a, Bounded a, Ord a, KnownNat (BM.BucketCount a), VU.IsoUnbox a Word16) =>
-    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Contradictions a))
-contradictions = (noPossibilities <|.|> possibilitiesWithLoc <|.|> countedKnowns) <. to (>>>> mkContra)
-  where
-    mkContra (el, (cp, ck)) = Contradictions el cp ck
+    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Into MVU.MVector (Contradictions a)))
+contradictions =
+    noPossibilities
+        <. to (>>>> intoEmpty)
+        <|.|> possibilitiesWithLoc
+        <. to (>>>> intoPoss)
+        <|.|> countedKnowns
+        <. to (>>>> intoKnown)
 {-# INLINE contradictions #-}
 
 -- | track each `Digit` to see if it has been placed in a single region.
@@ -787,19 +813,21 @@ type ValueConstraint a =
 -}
 summarizeWithContradictions ::
     forall mv v a m s.
-    ( MVG.MVector mv m
+    ( mv ~ VG.Mutable v
     , VG.Vector v m
     , IsoUnbox a Word16
     , Ord a
     , BM.Bucketed a a
     , Monoid m
     ) =>
-    IndexedTraversal' CellPos s (Cell a) -> Fold (CellPos, Cell a) (AcrossRegion m) -> s -> Summary v m a
+    IndexedTraversal' CellPos s (Cell a) -> Fold (CellPos, Cell a) (AcrossRegion (Into mv m)) -> s -> Summary v m a
 summarizeWithContradictions l = summaryOf @MVU.MVector @MVU.MVector @mv @VU.Vector @VU.Vector @v @a (l . withIndex) contradictions solved
 {-# INLINE summarizeWithContradictions #-}
 
-solved :: (Enum a, Bounded a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Solved a))
-solved = knowns
+solved ::
+    (Enum a, Bounded a, VU.IsoUnbox a Word16) =>
+    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Into MVU.MVector (Solved a)))
+solved = knowns <. appending
 {-# INLINE solved #-}
 
 regionIndices :: forall a. (Enum a, Bounded a) => V.Vector Int
