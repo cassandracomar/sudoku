@@ -514,7 +514,7 @@ instance (TextShow a, Enum a, Bounded a) => TextShow (ExplainDesc a) where
             | otherwise = mconcat (intersperse " and " [showb s <> " " <> showb n | (s, n) <- srcs])
     showb (TupleDesc ri i locs cs) =
         "Found Tuple {cells="
-            <> showbListWith (showLocB . toCellPos i . fromEnum) (A.BS.toList locs)
+            <> showbListWith (showLocB . toCellPos i . (+ 1) . fromEnum) (A.BS.toList locs)
             <> ", digits="
             <> showb (A.BS.toList cs)
             <> "}"

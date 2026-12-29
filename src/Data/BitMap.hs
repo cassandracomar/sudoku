@@ -17,7 +17,6 @@ import Control.Lens (
     IxValue,
     Ixed (..),
     foldMapOf,
-    folded,
     foldlMOf,
     ifoldlMOf,
     ifoldring,
@@ -26,8 +25,8 @@ import Control.Lens (
     makeLenses,
     makePrisms,
     view,
-    _1,
  )
+import Control.Monad (foldM)
 import Control.Monad.ST (runST)
 import Data.Coerce (coerce)
 import Data.Finite
@@ -205,12 +204,17 @@ upsert = insertWith (const id)
 
 {-# INLINE insertAllWith #-}
 insertAllWith :: forall k v. (Bucketed k v) => (v -> v -> v) -> BitMap k v -> [(k, v)] -> BitMap k v
-insertAllWith f (BitMap bm ks) vs = BitMap (bm `VSU.unsafeUpd` fmap (uncurry mergeExisting) vs) keyUpds
+insertAllWith f (BitMap bm ks) vs = runST do
+    b <- VSU.thaw bm
+    ks' <- foldM (ins b) ks vs
+    BitMap <$> VSU.unsafeFreeze b <*> pure ks'
   where
-    keyUpds = ks `BS.union` BS.bitSetOf (folded . _1) vs
-    mergeExisting k v
-        | BS.member k ks = (fromEnum k, (bm `VSU.unsafeIndex` fromEnum k) `f` v)
-        | otherwise = (fromEnum k, v)
+    ins b seen (k, v) = do
+        let i = fromEnum k
+        if BS.member k seen
+            then MVSU.unsafeModify b (`f` v) i
+            else MVSU.unsafeWrite b i v
+        pure (BS.insert k seen)
 
 {-# INLINE lookup #-}
 lookup :: forall k v. (Bucketed k v) => k -> BitMap k v -> Maybe v

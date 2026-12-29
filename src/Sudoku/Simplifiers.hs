@@ -205,7 +205,7 @@ fullSimplifyStep f g
     !summs' = updateSummaries f g summs
     -- shortcut calculating the new grid if the current grid is already solved
     !g' = if isSolved then g else simplify f summs' g
-    exps = explain f g' summs'
+    exps = explain f g summs'
 
 instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyKnowns s a where
     type MonoidFor SimplifyKnowns a = Union (CellSet a)
