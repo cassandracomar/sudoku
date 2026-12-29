@@ -48,7 +48,7 @@ runSudokuT opts = (A.BS.empty @a,) >>> observeT >>>> flip runReaderT opts >>> ru
 makeLenses ''BacktrackState
 
 -- | the neighborhood of a `Cell` is it's `Row`\/`Column`\/`Box`
-neighborhoodOf :: (Ord a, VU.Unbox (Cell a)) => CellPos -> [SudokuSetTraversal a]
+neighborhoodOf :: (Ord a, Enum a, Bounded a, VU.Unbox (Cell a)) => CellPos -> [SudokuSetTraversal a]
 neighborhoodOf (r, c, b) = [rowAt r, colAt c, boxAt b]
 {-# INLINE neighborhoodOf #-}
 

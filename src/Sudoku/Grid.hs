@@ -206,19 +206,28 @@ chunksOf n l = take n l : chunksOf n (drop n l)
 instance (VU.Unbox (Cell a), Ord a, Enum a, Bounded a) => Default (Grid a) where
     def = Grid (VU.replicate 81 mkCell) mempty S.empty False False
 
-rowAt :: (VU.Unbox (Cell a)) => Word8 -> SudokuSetTraversal a
+regionIdxOrdinals :: forall a. (Enum a, Bounded a) => RegionIndicator -> Word8 -> [Int]
+regionIdxOrdinals ri i =
+    [fromEnum (minBound @a) + 1 .. fromEnum (maxBound @a) + 1]
+        ^.. traversed
+        . to (ri,fromIntegral i,)
+        . re _majorMinor
+        . _2
+        . re cellIndex
+
+rowAt :: forall a. (VU.Unbox (Cell a), Enum a, Bounded a) => Word8 -> SudokuSetTraversal a
 rowAt r =
-    IndexedTraversal $ grid . reindexed rowColumn (ordinals [i | i <- [0 .. 80], let (r', _, _) = i ^. cellIndex, r == r'])
+    IndexedTraversal $ grid . reindexed rowColumn (ordinals (regionIdxOrdinals @a Row r))
 {-# INLINE rowAt #-}
 
-colAt :: (VU.Unbox (Cell a)) => Word8 -> SudokuSetTraversal a
+colAt :: forall a. (VU.Unbox (Cell a), Enum a, Bounded a) => Word8 -> SudokuSetTraversal a
 colAt c =
-    IndexedTraversal $ grid . reindexed rowColumn (ordinals [i | i <- [0 .. 80], let (_, c', _) = i ^. cellIndex, c == c'])
+    IndexedTraversal $ grid . reindexed rowColumn (ordinals (regionIdxOrdinals @a Column c))
 {-# INLINE colAt #-}
 
-boxAt :: (VU.Unbox (Cell a)) => Word8 -> SudokuSetTraversal a
+boxAt :: forall a. (VU.Unbox (Cell a), Enum a, Bounded a) => Word8 -> SudokuSetTraversal a
 boxAt b =
-    IndexedTraversal $ grid . reindexed rowColumn (ordinals [i | i <- [0 .. 80], let (_, _, b') = i ^. cellIndex, b == b'])
+    IndexedTraversal $ grid . reindexed rowColumn (ordinals (regionIdxOrdinals @a Box b))
 {-# INLINE boxAt #-}
 
 indicesAcross :: RegionIndicator -> Word8 -> V.Vector CellPos
