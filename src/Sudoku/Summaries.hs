@@ -1,3 +1,4 @@
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE Strict #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE UndecidableInstances #-}
@@ -23,6 +24,9 @@ import Data.Functor (($>))
 import Data.Hashable (Hashable)
 import Data.List (intersperse, sort)
 import Data.Monoid (Sum (..))
+import Data.Primitive (ByteArray (..))
+import Data.Simdy.Bits (Boolean)
+import Data.Simdy.Internal.Class (MultiPrim (..))
 import Data.Simdy.Internal.VL256 (broadcast)
 import Data.Utils (Into (..), append, (>>>>))
 import Data.Vector.Generic.Lens (vectorIx, vectorTraverse)
@@ -30,7 +34,7 @@ import Data.Vector.Unboxed (IsoUnbox)
 import Data.Word (Word16, Word64, Word8)
 import Data.Word16Set (bsfolded)
 import Foreign (Bits (unsafeShiftR, (.&.), (.|.)), unsafeShiftL)
-import GHC.Base (inline)
+import GHC.Base (Int (I#), inline)
 import GHC.Exts (coerce)
 import GHC.Generics (Generic)
 import GHC.TypeLits (Nat, natVal)
@@ -63,6 +67,10 @@ import Sudoku.Lanes (
     readLane,
     repeatBoxes,
     repeatFirst,
+    single,
+    spread,
+    spreadBoxes,
+    tag,
     writeLane,
     zero,
  )
@@ -84,6 +92,7 @@ import Data.Vector.Primitive qualified as VP
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as MVU
 import Data.Word16Set qualified as BS
+import Sudoku.Lanes qualified as L
 
 -- | `BS.BitSet` with all digits marked
 completeDigitSet :: forall a. (Enum a, Bounded a) => BS.BitSet a
@@ -578,14 +587,39 @@ summaryOf l (RowInto f1) (RowInto f2) g = runST $ initialize3x2 >>= \s -> forM_ 
     mkSumms (s1, s2) = (,) <$> mkSumm s1 <*> mkSumm s2
 {-# INLINE summaryOf #-}
 
+-- copies to 16 slots first, because mapRegionSummaries leaves only 9
+loadFlat :: VU.Vector (Union (CellSet a)) -> Lane
+loadFlat v = case VP.generate 16 at' of
+    VP.Vector (I# off) _ (ByteArray arr) -> indexByteArraySIMD# arr off
+  where
+    at' i = if i < VU.length v then VU.toURepr (v `VU.unsafeIndex` i) else 0 :: Word16
+
+rawCells :: VU.MVector s (Cell a) -> L.Vec s
+rawCells (MV_Cell (VP.MVector off len arr)) = VP.MVector off len arr
+
 -- | apply updates derived from `RegionSummaries` to `s` as determined by the function `f` at each position (`CellPos`, `Cell`) in `s`.
 applySummary ::
-    (VG.Vector v b, VU.Unbox a, Monoid c) =>
-    (b -> c) -> (c -> CellPos -> a -> a) -> Lens' s (VU.Vector a) -> RegionSummaries v b -> s -> s
-applySummary mk f sel summs = sel . cells %@~ (toSumms >>= f)
+    forall a s.
+    (Geometry a) =>
+    (Lane -> Lane -> Lane) -- updates, cells, new cells
+    -> Lens' s (VU.Vector (Cell a))
+    -> RegionSummaries VU.Vector (Union (CellSet a))
+    -> s
+    -> s
+applySummary upd l (RegionSummaries (CellSummaries rs) (CellSummaries cs) (CellSummaries bs)) =
+    l %~ \g ->
+        VU.unsafeTake (n * n) $ VU.create do
+            out <- MVU.unsafeNew (n * n + 16 - n) -- room for the last row's spill
+            forM_ [0 .. n - 1] \r -> do
+                let
+                    row = broadcast (VU.toURepr (rs `VU.unsafeIndex` r))
+                    box = spreadBoxes @a (r `quot` boxH @a) bxs
+                writeLane (rawCells out) (r * n) (upd (row S..|. cols S..|. box) (loadLane g r))
+            pure out
   where
-    getSummary !rl !i = mk $ (summs ^. rl . byRegion) VG.! (fromIntegral i - 1)
-    toSumms (!r, !c, !b) = getSummary rows r <> getSummary columns c <> getSummary boxes b
+    n = size @a
+    !cols = loadFlat cs
+    !bxs = loadFlat bs
 {-# INLINE applySummary #-}
 
 {- | apply updates derived from `RegionSummaries` to `s` as determined by the function `f` at each position (`CellPos`, `Cell`) in `s`
@@ -670,6 +704,13 @@ updateFromKnowns :: (Enum a, VU.Unbox a) => Union (CellSet a) -> CellPos -> Cell
 updateFromKnowns (Union (CellSet !updates)) _ = _Possibly . _CellSet %~ (BS.\\ updates)
 {-# INLINE updateFromKnowns #-}
 
+without' :: (Num p, Boolean p) => p -> p -> p
+without' x u = (x S..|. u) - u
+
+knownsUpd :: Lane -> Lane -> Lane
+knownsUpd u x = x `without'` keep (flipMask (isTagged x)) u
+{-# INLINE knownsUpd #-}
+
 maybeMarkKnown :: (VU.IsoUnbox a Word16) => Cell a -> Maybe a -> Cell a
 maybeMarkKnown cell = const cell & outside _Just .~ mkKnown
 {-# INLINE maybeMarkKnown #-}
@@ -681,6 +722,10 @@ updateFromNakedSingles _ _ = whenSingletonPoss <**> maybeMarkKnown
     isSingleton cs = BS.size cs == 1
     whenSingletonPoss = const Nothing & outside (_Possibly . _CellSet . filtered isSingleton) .~ BS.first
 {-# INLINE updateFromNakedSingles #-}
+
+nakedSinglesUpd :: Lane -> Lane -> Lane
+nakedSinglesUpd _ x = x + keep (spread (nonZero (single x))) tag
+{-# INLINE nakedSinglesUpd #-}
 
 explainNakedSingles ::
     (Enum a, Bounded a, TextShow a, VU.Unbox a) =>
@@ -723,6 +768,15 @@ updateFromHiddenSingles = const . (markUniqueKnown . view _Union)
 mkHiddenSinglesUpd :: Seen a -> Union (CellSet a)
 mkHiddenSinglesUpd (Seen o t) = Union (CellSet (o BS.\\ t))
 {-# INLINE mkHiddenSinglesUpd #-}
+
+hiddenSinglesUpd :: Lane -> Lane -> Lane
+hiddenSinglesUpd u x = keep hit (lowest + tag) + keep (flipMask hit) x
+  where
+    p = poss x
+    i = p + u - (p S..|. u) -- p .&. u
+    lowest = (i S..|. (i - one)) - (i - one) -- lowest set bit, or 0 if there is none
+    hit = spread (nonZero i)
+{-# INLINE hiddenSinglesUpd #-}
 
 explainHiddenSingles ::
     RegionIndicator -> Int -> Union (CellSet a) -> [ExplainDesc a]

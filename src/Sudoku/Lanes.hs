@@ -176,3 +176,11 @@ cycleBox k (MkWord16X16 v) = case (boxW @a, k) of
     (3, 1) -> MkWord16X16 (shuffleWord16X16# v v (# 3#, 4#, 5#, 3#, 4#, 5#, 3#, 4#, 5#, 3#, 4#, 5#, 3#, 4#, 5#, 3# #))
     (3, 2) -> MkWord16X16 (shuffleWord16X16# v v (# 6#, 7#, 8#, 6#, 7#, 8#, 6#, 7#, 8#, 6#, 7#, 8#, 6#, 7#, 8#, 6# #))
     _ -> error "cycleBox: unsupported box shape"
+
+spreadBoxes :: forall a. (Geometry a) => Int -> Lane -> Lane
+spreadBoxes band (MkWord16X16 v) = case (boxH @a, boxW @a, band) of
+    (3, 3, 0) -> MkWord16X16 (shuffleWord16X16# v v (# 0#, 0#, 0#, 1#, 1#, 1#, 2#, 2#, 2#, 0#, 0#, 0#, 0#, 0#, 0#, 0# #))
+    (3, 3, 1) -> MkWord16X16 (shuffleWord16X16# v v (# 3#, 3#, 3#, 4#, 4#, 4#, 5#, 5#, 5#, 0#, 0#, 0#, 0#, 0#, 0#, 0# #))
+    (3, 3, 2) -> MkWord16X16 (shuffleWord16X16# v v (# 6#, 6#, 6#, 7#, 7#, 7#, 8#, 8#, 8#, 0#, 0#, 0#, 0#, 0#, 0#, 0# #))
+    _ -> error "spreadBoxes: unsupported box shape"
+{-# INLINE spreadBoxes #-}

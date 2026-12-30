@@ -40,16 +40,16 @@ import Sudoku.Summaries (
     explainKnowns,
     explainNakedSingles,
     explainSummary,
+    hiddenSinglesUpd,
+    knownsUpd,
     mapRegionSummaries,
     mkHiddenSinglesUpd,
+    nakedSinglesUpd,
     perCell,
     perRow,
     possibilities,
     summarizeWithContradictions,
     testForContradictions,
-    updateFromHiddenSingles,
-    updateFromKnowns,
-    updateFromNakedSingles,
  )
 import Sudoku.Tuples (
     FinalTuples,
@@ -211,7 +211,7 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyKnowns s a where
 
     updateSummaries _ _ = id
     {-# INLINE updateSummaries #-}
-    simplify _ = applySummary id updateFromKnowns gridLens
+    simplify _ = applySummary knownsUpd gridLens
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainKnowns
     {-# NOINLINE explain #-}
@@ -225,7 +225,7 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyNakedSingles s a w
 
     updateSummaries _ _ = id
     {-# INLINE updateSummaries #-}
-    simplify _ = applySummary id updateFromNakedSingles gridLens
+    simplify _ = applySummary nakedSinglesUpd gridLens
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainNakedSingles
     {-# NOINLINE explain #-}
@@ -240,7 +240,7 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a 
     updateSummaries _ _ = mapRegionSummaries mkHiddenSinglesUpd
     {-# INLINE updateSummaries #-}
 
-    simplify _ = applySummary id updateFromHiddenSingles gridLens
+    simplify _ = applySummary hiddenSinglesUpd gridLens
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainHiddenSingles
     {-# NOINLINE explain #-}
