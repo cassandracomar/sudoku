@@ -21,6 +21,14 @@
         ...
       }: let
         ghc = pkgs.haskell.compiler.ghc9142;
+        # the programs ghc runs for `-fllvm`, from the llvm version this ghc supports. it only looks for them on the PATH,
+        # so there's no need to rebuild ghc. these are linked individually because adding the clang package to a shell
+        # would also make it the default C compiler.
+        ghcLlvmTools = pkgs.linkFarm "ghc-llvm-tools" {
+          "bin/llc" = pkgs.lib.getExe' ghc.llvmPackages.llvm "llc";
+          "bin/opt" = pkgs.lib.getExe' ghc.llvmPackages.llvm "opt";
+          "bin/clang" = pkgs.lib.getExe' ghc.llvmPackages.clang "clang";
+        };
       in {
         _module.args.pkgs = import inputs.nixpkgs {
           inherit system;
@@ -294,6 +302,8 @@
 
           settings = {
             text-show.extraConfigureFlags = ["--ghc-options=-fexpose-all-unfoldings"];
+            tasty-falsify.check = false;
+            simdy.extraBuildTools = [ghcLlvmTools];
           };
 
           devShell = {
@@ -315,7 +325,7 @@
                 ;
             };
             mkShellArgs = {
-              nativeBuildInputs = with pkgs; [pkg-config];
+              nativeBuildInputs = with pkgs; [pkg-config ghcLlvmTools];
               packages = with pkgs; [libz libz.dev];
               # shellHook = ''
               #   export LD="${pkgs.llvmPackages_16.libcxxStdenv.cc}/bin/clang"

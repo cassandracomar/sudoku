@@ -80,6 +80,7 @@ library
                     , Sudoku.Pointing
                     , Sudoku.Tuples
                     , Sudoku.Simplifiers
+                    , Sudoku.Lanes
                     , Data.BitMap
                     , Data.Utils
                     , Data.Word16Set
@@ -130,6 +131,7 @@ library
                     , template-haskell
                     , quote-quot
                     , finite-typelits >= 0.2.1.0
+                    , simdy
 
     -- Directories containing source files.
     hs-source-dirs:   src
@@ -212,7 +214,9 @@ test-suite sudoku-test
 
     -- The entrypoint to the test suite.
     main-is:          Main.hs
-    other-modules: Paths_sudoku
+    other-modules: Generators
+                 , Paths_sudoku
+                 , SummaryTests
     autogen-modules: Paths_sudoku
     -- ghc-options: -threaded "-with-rtsopts=-N"
     --              -fplugin=Data.Array.Accelerate.LLVM.Native.Plugin
@@ -222,6 +226,7 @@ test-suite sudoku-test
                     , sudoku
                     , tasty
                     , tasty-hunit
+                    , tasty-falsify
                     , falsify
                     , lens
                     , vector

@@ -15,11 +15,12 @@ import Sudoku.Simplifiers (
     fullSimplifyStep,
  )
 import Sudoku.Solver (parseGrid, runSolver)
+import SummaryTests (summaryTests)
 import Test.Tasty
 import Test.Tasty.HUnit (Assertion, assertBool, testCase)
 
 main :: IO ()
-main = defaultMain $ testGroup "Sudoku Tests" [fullSolverTests]
+main = defaultMain $ testGroup "Sudoku Tests" [summaryTests, fullSolverTests]
 
 fullSolverTests :: TestTree
 fullSolverTests =
