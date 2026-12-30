@@ -42,6 +42,10 @@ program-options
                  -- -optl--for-linker=--gc-sections
                  -- -optl--for-linker=-O3
                  -- -optl-ffat-lto-objects
+
+                 -optlo-passes=default<O3>
+                 -optlo-mcpu=native
+                 -optlc-mcpu=native
                  -fsplit-sections
                  -funbox-strict-fields
                  -- inline aggressively to ensure lenses/polymorphic functions are fully saturated at concrete types

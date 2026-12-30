@@ -132,6 +132,7 @@ library
                     , quote-quot
                     , finite-typelits >= 0.2.1.0
                     , simdy
+                    , ghc-experimental
 
     -- Directories containing source files.
     hs-source-dirs:   src
@@ -154,6 +155,7 @@ library
                     -ddump-rule-firings
                     -ddump-rule-rewrites
                     -ddump-to-file
+                    -ddump-llvm
 
 executable sudoku
     -- Import common warning flags.

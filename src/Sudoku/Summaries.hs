@@ -15,6 +15,7 @@ import Control.Applicative ((<**>))
 import Control.DeepSeq (NFData)
 import Control.Lens
 import Control.Lens.Extras (is)
+import Control.Monad (forM_)
 import Control.Monad.ST (ST, runST)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Default (Default (def))
@@ -22,11 +23,13 @@ import Data.Functor (($>))
 import Data.Hashable (Hashable)
 import Data.List (intersperse, sort)
 import Data.Monoid (Sum (..))
+import Data.Simdy.Internal.VL256 (broadcast)
 import Data.Utils (Into (..), append, (>>>>))
 import Data.Vector.Generic.Lens (vectorIx, vectorTraverse)
 import Data.Vector.Unboxed (IsoUnbox)
-import Data.Word (Word16, Word8)
+import Data.Word (Word16, Word64, Word8)
 import Data.Word16Set (bsfolded)
+import Foreign (Bits (unsafeShiftR, (.&.), (.|.)), unsafeShiftL)
 import GHC.Base (inline)
 import GHC.Exts (coerce)
 import GHC.Generics (Generic)
@@ -34,7 +37,35 @@ import GHC.TypeLits (Nat, natVal)
 import GHC.TypeLits.Singletons (KnownNat)
 import Language.Haskell.TH.Syntax (Lift (..))
 import Sudoku.Cell
-import Sudoku.Grid (Geometry, ensure)
+import Sudoku.Grid (Geometry, boxH, ensure, size)
+import Sudoku.Lanes (
+    HasLanes (..),
+    Lane,
+    bandOf,
+    cycleBox,
+    flags,
+    flipMask,
+    foldBox,
+    foldRow,
+    isTagged,
+    keep,
+    known,
+    laneNumber,
+    lineOf,
+    loadLane,
+    nonZero,
+    one,
+    onlyWhere,
+    positions,
+    positions0,
+    poss,
+    rawWords,
+    readLane,
+    repeatBoxes,
+    repeatFirst,
+    writeLane,
+    zero,
+ )
 import TextShow (TextShow (showb), toString)
 import TextShow.Data.List (showbListWith)
 
@@ -45,12 +76,13 @@ import Data.IntMap.Internal qualified as MM
 import Data.IntMap.Monoidal.Strict qualified as M
 import Data.IntMap.Strict qualified as MS
 import Data.Map.Monoidal.Strict qualified as MMS
+import Data.Simdy.Bits qualified as S
 import Data.Vector qualified as V
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as MVG
 import Data.Vector.Primitive qualified as VP
 import Data.Vector.Unboxed qualified as VU
-import Data.Vector.Unboxed.Base qualified as MVU
+import Data.Vector.Unboxed.Mutable qualified as MVU
 import Data.Word16Set qualified as BS
 
 -- | `BS.BitSet` with all digits marked
@@ -130,6 +162,11 @@ instance (SetLike a) => Monoid (Union a) where
 instance (SetLike a) => Monoid (Intersects a) where
     mempty = coerce (setFull @a)
     {-# INLINE mempty #-}
+
+lanesInto :: (HasLanes v) => Lanes v -> BS.BitSet k -> Into VU.MVector (BM.BitMap k v)
+lanesInto x k = Into \(BM.MV_BitMap (MVU.MV_2 _ bs ks)) i -> do
+    mergeAt (BM.buckets bs) (BM.bucketCount * i) x
+    MVU.unsafeModify ks (<> k) i
 
 data NoMoreThan (n :: Nat) a where
     NoMoreThan :: {-# UNPACK #-} !Word8 -> NoMoreThan n a
@@ -252,14 +289,47 @@ deriving via (Seen a `VU.As` (BS.BitSet a, BS.BitSet a)) instance VG.Vector VU.V
 
 instance VU.Unbox (Seen a)
 
+instance (VU.IsoUnbox (Union a) Word16) => HasLanes (Union a) where
+    newtype Lanes (Union a) = UnionLanes Lane
+    mapLanes f (UnionLanes x) = UnionLanes (f x)
+    mergeAt v j new = do
+        let w = rawWords v
+        old <- UnionLanes <$> readLane w j
+        let !(UnionLanes x) = old <> new
+        writeLane w j x
+    {-# INLINE mapLanes #-}
+    {-# INLINE mergeAt #-}
+
+instance Semigroup (Lanes (Union a)) where
+    UnionLanes x <> UnionLanes y = UnionLanes (x S..|. y)
+    {-# INLINE (<>) #-}
+
+instance HasLanes (Seen a) where
+    data Lanes (Seen a) = SeenLanes !Lane !Lane
+    mapLanes f (SeenLanes o t) = SeenLanes (f o) (f t)
+    mergeAt (MV_Seen (MVU.MV_2 _ o' t')) j new = do
+        let
+            os = rawWords o'
+            ts = rawWords t'
+        old <- SeenLanes <$> readLane os j <*> readLane ts j
+        let !(SeenLanes o t) = old <> new
+        writeLane os j o *> writeLane ts j t
+    {-# INLINE mapLanes #-}
+    {-# INLINE mergeAt #-}
+
+instance Semigroup (Lanes (Seen a)) where
+    SeenLanes o t <> SeenLanes o' t' =
+        let u = o S..|. o'
+        in SeenLanes u (t S..|. t' S..|. (o + o' - u))
+
 makeLenses ''Seen
 
 possibilityCounting ::
     (VU.IsoUnbox a Word16, Enum a, Bounded a) =>
     IndexedFold CellPos (CellPos, Cell a) (M.MonoidalIntMap (OccursExactly 1 a))
-possibilityCounting = ifolding (Identity . over _2 (ifoldlOf' poss (flip . M.insert . fromEnum) M.empty))
+possibilityCounting = ifolding (Identity . over _2 (ifoldlOf' poss' (flip . M.insert . fromEnum) M.empty))
   where
-    poss = _Possibly . _CellSet . bsfolded . occursTooFew
+    poss' = _Possibly . _CellSet . bsfolded . occursTooFew
 {-# INLINE possibilityCounting #-}
 
 type LocationAlignment a = BM.BitMap a (BS.BitSet a)
@@ -288,31 +358,67 @@ data Contradictions a = Contradictions
     }
     deriving (Generic, Eq, Ord)
 
+put :: Int -> BS.BitSet b -> Word64
+put i (BS.BitSet w) = fromIntegral w `unsafeShiftL` (16 * i)
+{-# INLINE put #-}
+
+get :: Int -> Word64 -> BS.BitSet b
+get i x = BS.BitSet (fromIntegral (x `unsafeShiftR` (16 * i)))
+{-# INLINE get #-}
+
 instance VU.IsoUnbox (Contradictions a) (Union (CellSet Word8), BS.BitSet a, Seen a) where
     toURepr (Contradictions e p k) = (e, p, k)
     fromURepr (e, p, k) = Contradictions e p k
+    {-# INLINE toURepr #-}
+    {-# INLINE fromURepr #-}
 
-newtype instance VU.MVector s (Contradictions a)
-    = MV_Contradictions (VU.MVector s (Union (CellSet Word8), BS.BitSet a, Seen a))
+newtype instance VU.MVector s (Contradictions a) = MV_Contradictions (VU.MVector s (Union (CellSet Word8), BS.BitSet a, Seen a))
 
-newtype instance VU.Vector (Contradictions a)
-    = V_Contradictions (VU.Vector (Union (CellSet Word8), BS.BitSet a, Seen a))
-
-deriving via
-    (Contradictions a `VU.As` (Union (CellSet Word8), BS.BitSet a, Seen a))
-    instance
-        (Enum a, Bounded a) => MVG.MVector MVU.MVector (Contradictions a)
+newtype instance VU.Vector (Contradictions a) = V_Contradictions (VU.Vector (Union (CellSet Word8), BS.BitSet a, Seen a))
 
 deriving via
     (Contradictions a `VU.As` (Union (CellSet Word8), BS.BitSet a, Seen a))
     instance
-        (Enum a, Bounded a) => VG.Vector VU.Vector (Contradictions a)
+        MVG.MVector MVU.MVector (Contradictions a)
+
+deriving via
+    (Contradictions a `VU.As` (Union (CellSet Word8), BS.BitSet a, Seen a))
+    instance
+        VG.Vector VU.Vector (Contradictions a)
 
 instance (Enum a, Bounded a) => VU.Unbox (Contradictions a)
 
-instance (Ord a) => Semigroup (Contradictions a) where
+instance Semigroup (Contradictions a) where
     Contradictions e p k <> Contradictions e' p' k' = Contradictions (e <> e') (p <> p') (k <> k')
-    {-# INLINE CONLIKE (<>) #-}
+    {-# INLINE (<>) #-}
+
+instance HasLanes (Contradictions a) where
+    data Lanes (Contradictions a) = ContraLanes !(Lanes (Union (CellSet Word8))) !(Lanes (BS.BitSet a)) !(Lanes (Seen a))
+    mapLanes f (ContraLanes e p k) = ContraLanes (mapLanes f e) (mapLanes f p) (mapLanes f k)
+    mergeAt (MV_Contradictions (MVU.MV_3 _ es ps ks)) j (ContraLanes e p k) = mergeAt es j e *> mergeAt ps j p *> mergeAt ks j k
+    {-# INLINE mapLanes #-}
+    {-# INLINE mergeAt #-}
+
+instance Semigroup (Lanes (Contradictions a)) where
+    ContraLanes e p k <> ContraLanes e' p' k' = ContraLanes (e <> e') (p <> p') (k <> k')
+
+instance HasLanes (BS.BitSet a) where
+    data Lanes (BS.BitSet a) = BitSetLanes !Lane
+    mapLanes f (BitSetLanes bs) = BitSetLanes (f bs)
+    mergeAt (BS.MV_BitSet bs) j new = do
+        old <- BitSetLanes <$> readLane bs j
+        let !(BitSetLanes b) = old <> new
+        writeLane bs j b
+    {-# INLINE mapLanes #-}
+    {-# INLINE mergeAt #-}
+
+instance Semigroup (Lanes (BS.BitSet a)) where
+    BitSetLanes bs <> BitSetLanes bs' = BitSetLanes $ bs S..|. bs'
+    {-# INLINE (<>) #-}
+
+mergePacked :: Word64 -> Word64 -> Word64
+mergePacked x y = x .|. y .|. ((x .&. y .&. 0x0000FFFF00000000) `unsafeShiftL` 16)
+{-# INLINE mergePacked #-}
 
 instance (Ord a) => Monoid (Contradictions a) where
     mappend = (<>)
@@ -382,6 +488,50 @@ imapRegionSummaries ::
 imapRegionSummaries f (RegionSummaries rs cs bs) = RegionSummaries (imapCellSummaries (f Row) rs) (imapCellSummaries (f Column) cs) (imapCellSummaries (f Box) bs)
 {-# INLINE imapRegionSummaries #-}
 
+-- | adds one grid row's contribution to the rows, columns and boxes
+data Regions mv s m = Regions !(mv s m) !(mv s m) !(mv s m) -- rows, columns, boxes
+
+newtype RowInto mv a m = RowInto (VU.Vector (Cell a) -> Into (Regions mv) m)
+    deriving newtype (Semigroup, Monoid)
+
+-- cell at a time: loops over the row's cells and does what `addToSummary` does now
+perCell ::
+    forall mv m a.
+    (MVG.MVector mv m, Geometry a) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Into mv m)) -> RowInto mv a m
+perCell l = RowInto \g -> Into \(Regions rs cs bs) row ->
+    forM_ [0 .. size @a - 1] \col -> do
+        let
+            i = row * size @a + col
+            loc@(r, c, b) = rowColumn i
+            m = foldOf l (loc, g `VU.unsafeIndex` i)
+            upd ri vs j = runInto (m ri j) vs (fromIntegral j - 1)
+        upd Row rs r *> upd Column cs c *> upd Box bs b
+{-# INLINE perCell #-}
+
+-- whole row at once
+
+mergeRegions ::
+    forall a m s.
+    (Geometry a, HasLanes m) =>
+    (RegionIndicator -> Int -> Lane -> Lanes m) -> Regions VU.MVector s m -> Int -> Lane -> ST s ()
+mergeRegions prep (Regions rs cs bs) r row = do
+    let band = r `quot` boxH @a
+    mergeAt cs 0 (prep Column r row)
+    mergeAt bs 0 (mapLanes (onlyWhere (bandOf @a) band . repeatBoxes @a) (foldBox @a (prep Box r row)))
+    mergeAt rs 0 (mapLanes (onlyWhere (laneNumber @a) r . repeatFirst) (foldRow @a (foldBox @a (prep Row r row))))
+{-# INLINE mergeRegions #-}
+
+perRowAt ::
+    forall a m.
+    (Geometry a, HasLanes m) =>
+    (RegionIndicator -> Int -> Lane -> Lanes m) -> RowInto VU.MVector a m
+perRowAt prep = RowInto \g -> Into \regions r -> mergeRegions @a prep regions r (loadLane g r)
+{-# INLINE perRowAt #-}
+
+perRow :: forall a m. (Geometry a, HasLanes m) => (Lane -> Lanes m) -> RowInto VU.MVector a m
+perRow prep = perRowAt \_ _ -> prep
+{-# INLINE perRow #-}
+
 {- | assuming the monoid instance for `m` is associative, this function provides an `ifoldl'` function that can be used over an entire
 grid to calculate a summary of the grid, organized by region. rather than using the inefficient `Monoid` instance on `CellSummaries`,
 it instead updates each region the cell belongs to by indexing `CellSummaries` to get the current summary of each region type and
@@ -406,24 +556,25 @@ for example, mapping each `Cell` to a singleton `CellSet` of `Known` digits wrap
 in each `Row`\/`Column`\/`Box`.
 -}
 summaryOf ::
-    forall v1 v2 a m1 m2 c s.
-    (Monoid m1, Monoid m2, Enum a, Bounded a, VG.Vector v1 m1, VG.Vector v2 m2) =>
-    IndexedFold CellPos s c
-    -> Fold c (AcrossRegion (Into (VG.Mutable v1) m1))
-    -> Fold c (AcrossRegion (Into (VG.Mutable v2) m2))
+    forall v1 v2 a m1 m2 s.
+    (Geometry a, Monoid m1, Monoid m2, Enum a, Bounded a, VG.Vector v1 m1, VG.Vector v2 m2) =>
+    Lens' s (VU.Vector (Cell a))
+    -> RowInto (VG.Mutable v1) a m1
+    -> RowInto (VG.Mutable v2) a m2
     -> s
     -> (RegionSummaries v1 m1, RegionSummaries v2 m2)
-summaryOf l m1 m2 s = runST $ initialize3x2 >>= flip (ifoldlMOf l ins) s >>= mkSumms
+summaryOf l (RowInto f1) (RowInto f2) g = runST $ initialize3x2 >>= \s -> forM_ [0 .. n - 1] (ins s) *> mkSumms s
   where
-    initialize = MVG.replicate (valueCount @a) mempty
-    initialize3 = (,,) <$> initialize <*> initialize <*> initialize
+    n = size @a
+    v = g ^. l
+    initialize = MVG.replicate 16 mempty
+    initialize3 = Regions <$> initialize <*> initialize <*> initialize
     initialize3x2 = (,) <$> initialize3 <*> initialize3
 
-    add loc summs = foldOf >>>> addToSummary loc summs
-    ins loc (s1, s2) a = (,) <$> add loc s1 m1 a <*> add loc s2 m2 a
+    ins (s1, s2) row = runInto (f1 v) s1 row *> runInto (f2 v) s2 row
 
-    mkCs v' = CellSummaries <$> VG.unsafeFreeze v'
-    mkSumm (r, c, b) = RegionSummaries <$> mkCs r <*> mkCs c <*> mkCs b
+    mkCs v' = CellSummaries . VG.unsafeTake n <$> VG.unsafeFreeze v'
+    mkSumm (Regions r c b) = RegionSummaries <$> mkCs r <*> mkCs c <*> mkCs b
     mkSumms (s1, s2) = (,) <$> mkSumm s1 <*> mkSumm s2
 {-# INLINE summaryOf #-}
 
@@ -664,21 +815,32 @@ digitLocations ::
     forall a.
     (BM.Bucketed a a) =>
     IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Into MVU.MVector (BM.BitMap a (BS.BitSet a))))
-digitLocations = ifolding (\(loc, cell) -> Identity (loc, posses loc cell))
+digitLocations = ifolding \(loc, cell) -> Identity (loc, posses loc cell)
   where
-    posses :: CellPos -> Cell a -> RegionIndicator -> Word8 -> Into MVU.MVector (BM.BitMap a (BS.BitSet a))
-    posses loc cell ri = const $ BM.bitMapInto (_Possibly . _CellSet . bsfolded . ito (,ortho' ri loc)) cell
+    posses loc cell =
+        let
+            cs = foldOf (_Possibly . _CellSet) cell -- empty if known
+            !fs = flags cs
+        in
+            \ri _ -> lanesInto (BitSetLanes (fs S..&. broadcast (BS.getBits (ortho' @a ri loc)))) cs
 {-# INLINE digitLocations #-}
 
-possibilities ::
-    forall a.
-    (BM.Bucketed a a) =>
-    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Into MVU.MVector (BM.BitMap a (BS.BitSet a))))
-possibilities = ifolding (\(loc, cell) -> Identity (loc, posses loc cell))
-  where
-    l ri loc = (ri, loc) ^. _majorMinor . _3 . to (+ negate 1) . enumerated @a
-    posses :: CellPos -> Cell a -> RegionIndicator -> Word8 -> Into MVU.MVector (BM.BitMap a (BS.BitSet a))
-    posses loc cell ri = const $ BM.bitMapInto (_Possibly . _CellSet . ito (l ri loc,)) cell
+possibilities :: forall a. (Geometry a) => RowInto VU.MVector a (BM.BitMap a (BS.BitSet a))
+possibilities = RowInto \g -> Into
+    \(Regions (BM.MV_BitMap (MVU.MV_2 _ rb rk)) (BM.MV_BitMap (MVU.MV_2 _ cb ck)) (BM.MV_BitMap (MVU.MV_2 _ bb bk))) r -> do
+        let
+            !row = loadLane g r
+            !x = poss row
+            (n, h) = (size @a, boxH @a)
+            (band, line) = r `quotRem` h
+            at' i = BM.bucketCount * i
+            unsolved ri i cs = BitSetLanes (keep (flipMask (isTagged cs)) (positions0 @a ri i))
+        mergeAt (BM.buckets rb) (at' r) (BitSetLanes x)
+        forM_ [0 .. h - 1] \k ->
+            mergeAt (BM.buckets bb) (at' (band * h + k)) (BitSetLanes (onlyWhere (lineOf @a) line (cycleBox @a k x)))
+        forM_ [0 .. n - 1] \c ->
+            MVU.unsafeWrite (BM.buckets cb) (at' c + r) (foldOf (_Possibly . _CellSet) (g `VU.unsafeIndex` (r * n + c)))
+        mergeRegions @a unsolved (Regions rk ck bk) r row
 {-# INLINE possibilities #-}
 
 contradictions ::
@@ -693,6 +855,19 @@ contradictions = ifolding @Identity (\(loc, cell) -> pure (loc, \ri _ -> mk loc 
             (Seen (BS.bitSetOf _Known cell) BS.empty)
     noFill = is (_Possibly . _CellSet . filtered (== mempty))
 {-# INLINE contradictions #-}
+
+isEmpty :: Lane -> Lane
+isEmpty cs = nonZero cs - one -- 0xFFFF where the cell is 0, otherwise 0
+{-# INLINE isEmpty #-}
+
+mkSeenLanes :: Lane -> Lanes (Seen a)
+mkSeenLanes cs = SeenLanes (known cs) zero
+{-# INLINE mkSeenLanes #-}
+
+mkContraLanes ::
+    forall a. (Geometry a) => RegionIndicator -> Int -> Lane -> Lanes (Contradictions a)
+mkContraLanes ri r cs = ContraLanes (UnionLanes (isEmpty cs S..&. positions @a ri r)) (BitSetLanes (poss cs)) (mkSeenLanes cs)
+{-# INLINE mkContraLanes #-}
 
 -- | track each `Digit` to see if it has been placed in a single region.
 type Solved a = Union (CellSet a)
@@ -709,7 +884,6 @@ type ValueConstraint a =
     , TextShow a
     , Hashable a
     , NFData a
-    , KnownNat (BM.BucketCount a)
     , Geometry a
     )
 
@@ -719,12 +893,12 @@ type ValueConstraint a =
 -}
 summarizeWithContradictions ::
     forall v a m s.
-    (VG.Vector v m, IsoUnbox a Word16, BM.Bucketed a a, Monoid m, Ord a) =>
-    IndexedTraversal' CellPos s (Cell a)
-    -> Fold (CellPos, Cell a) (AcrossRegion (Into (VG.Mutable v) m))
+    (VG.Vector v m, IsoUnbox a Word16, BM.Bucketed a a, Monoid m, Ord a, Geometry a) =>
+    Lens' s (VU.Vector (Cell a))
+    -> RowInto (VG.Mutable v) a m
     -> s
     -> Summary v m a
-summarizeWithContradictions l = summaryOf @VU.Vector @v @a (l . withIndex) contradictions
+summarizeWithContradictions l m = summaryOf @VU.Vector @v @a l (perRowAt mkContraLanes) m
 {-# INLINE summarizeWithContradictions #-}
 
 regionIndices :: forall a. (Enum a, Bounded a) => V.Vector Int
@@ -770,12 +944,12 @@ regionalContradictionsTest ::
     -> Int
     -> Contradictions a
     -> HS.HashSet (ContradictionDesc Int a)
-regionalContradictionsTest !ri !res !l (Contradictions !empt !poss (Seen !once !twice)) = BS.foldl' (\r d -> HS.insert (CannotPlace d ri l) r) digitRepeated unplaceable
+regionalContradictionsTest !ri !res !l (Contradictions !empt !poss' (Seen !once !twice)) = BS.foldl' (\r d -> HS.insert (CannotPlace d ri l) r) digitRepeated unplaceable
   where
     sel = _Union . _CellSet . bsfolded . from enumerated . to (ri,l + 1,) . from _majorMinor . _2
     !cellContras = foldlOf' sel (flip (HS.insert . NoFillForCell)) res empt
     !digitRepeated = BS.foldl' (\r d -> HS.insert (DigitRepeats d ri l) r) cellContras twice
-    !unplaceable = completeDigitSet BS.\\ (once `BS.union` poss)
+    !unplaceable = completeDigitSet BS.\\ (once `BS.union` poss')
 {-# SPECIALIZE regionalContradictionsTest @Digit #-}
 
 {- | check all `Row`s, `Column`s, and `Box`es for `Contradictions`, providing descriptions for any that are found,

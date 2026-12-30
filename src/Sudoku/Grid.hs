@@ -29,8 +29,9 @@ import Data.Vector.Generic.Lens (ordinals)
 import Data.Word (Word8)
 import Data.Word16Set (bsfolded)
 import GHC.Generics (Generic)
-import GHC.TypeLits (KnownNat, Nat, natVal, type (*), type (<=))
+import GHC.TypeLits (KnownNat, Nat, natVal, type (*), type (+), type (<=))
 import GHC.Word (Word16)
+import Prelude.Singletons (PBounded (MaxBound), PEnum (FromEnum))
 import Sudoku.Cell
 import TextShow (Builder, TextShow (showb), toLazyText, toString, unlinesB)
 import TextShow.Data.Char (showbLitChar)
@@ -44,8 +45,17 @@ import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as VU
 import Data.Word16Set qualified as BS
 
+-- | the number of cells in each `Row`\/`Column`\/`Box`, which is also the number of digits
+type RegionSize a = FromEnum (MaxBound @a) + 1
+
 class
-    (BM.Bucketed a a, KnownNat (BoxH a), KnownNat (BoxW a), BoxH a * BoxW a ~ BM.BucketCount a, BM.BucketCount a <= 15) =>
+    ( BM.Bucketed a a
+    , KnownNat (BoxH a)
+    , KnownNat (BoxW a)
+    , KnownNat (RegionSize a)
+    , BoxH a * BoxW a ~ RegionSize a
+    , RegionSize a <= 15
+    ) =>
     Geometry a
     where
     type BoxH a :: Nat

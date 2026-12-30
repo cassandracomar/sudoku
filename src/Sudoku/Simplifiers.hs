@@ -10,8 +10,6 @@ import Data.Functor (void)
 import Data.Kind (Type)
 import Data.List (intercalate)
 import Data.Text.Lazy (Text)
-import Data.Utils (Into)
-import Data.Vector.Generic (Mutable)
 import Sudoku.Cell
 import Sudoku.Grid (
     Grid,
@@ -21,32 +19,32 @@ import Sudoku.Grid (
     grid,
     printVerbose,
  )
+import Sudoku.Lanes (known, poss, single, zero)
 import Sudoku.Pointing (Removals, explainPointing, pointingRemovals, updateFromPointing)
 import Sudoku.Summaries (
-    AcrossRegion,
     ContradictionDesc,
     ExplainDesc (..),
+    Lanes (SeenLanes, UnionLanes),
     LocationAlignment,
     RegionSummaries,
+    RowInto,
     Seen,
     Summary,
     Union,
     ValueConstraint,
-    appending,
     applySummary,
     applySummary',
     checkSolved,
-    countedPoss,
     digitLocations,
     explainHiddenSingles,
     explainKnowns,
     explainNakedSingles,
     explainSummary,
-    knowns,
     mapRegionSummaries,
     mkHiddenSinglesUpd,
+    perCell,
+    perRow,
     possibilities,
-    singlePossibility,
     summarizeWithContradictions,
     testForContradictions,
     updateFromHiddenSingles,
@@ -105,7 +103,7 @@ class (VU.Unbox a, Enum a, Ord a, TextShow a, HasGrid s) => Simplifier f (s :: T
     explain :: (TextShow a) => f -> s a -> RegionSummaries (SummVec f) (MonoidFinalizedFor f a) -> [ExplainDesc a]
 
     -- | collect a monoidal summary for this step -- this summary will be collated into `RegionSummaries` and provided to `simplify`
-    summarize :: f -> Fold (CellPos, Cell a) (AcrossRegion (Into (Mutable (SummVec f)) (MonoidFor f a)))
+    summarize :: f -> RowInto (VG.Mutable (SummVec f)) a (MonoidFor f a)
 
     -- | friendly description of this simplifier's algorithm
     simplifierName :: f -> Builder
@@ -192,7 +190,7 @@ collectSummaries ::
     forall f (s :: Type -> Type) a.
     (SimplifierConstraint f s a) =>
     f -> s a -> Summary (SummVec f) (MonoidFor f a) a
-collectSummaries f = summarizeWithContradictions @(SummVec f) (gridLens . cells) (summarize @_ @s f)
+collectSummaries f = summarizeWithContradictions @(SummVec f) gridLens (summarize @_ @s f)
 
 fullSimplifyStep :: forall f s a. (SimplifierConstraint f s a) => f -> s a -> SimplifierResult s a
 fullSimplifyStep f g
@@ -217,7 +215,7 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyKnowns s a where
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainKnowns
     {-# NOINLINE explain #-}
-    summarize _ = knowns <. appending
+    summarize _ = perRow (UnionLanes . known)
     {-# INLINE summarize #-}
     simplifierName _ = "Remove Knowns from possible cell values"
 
@@ -231,7 +229,7 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyNakedSingles s a w
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainNakedSingles
     {-# NOINLINE explain #-}
-    summarize _ = singlePossibility <. appending
+    summarize _ = perRow (UnionLanes . single)
     {-# INLINE summarize #-}
     simplifierName _ = "(Naked Single) Set cells with just one option to Known"
 
@@ -246,7 +244,7 @@ instance (ValueConstraint a, HasGrid s) => Simplifier SimplifyHiddenSingles s a 
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainHiddenSingles
     {-# NOINLINE explain #-}
-    summarize _ = countedPoss <. appending
+    summarize _ = perRow (\cs -> SeenLanes (poss cs) zero)
     {-# INLINE summarize #-}
     simplifierName _ = "(Hidden Single) Place digit with just one location"
 
@@ -259,7 +257,7 @@ instance (ValueConstraint a) => Simplifier SimplifyPointing Grid a where
     simplify _ = applySummary' updateFromPointing gridLens
     {-# INLINE simplify #-}
     explain _ g = explainSummary (explainPointing g)
-    summarize _ = digitLocations
+    summarize _ = perCell digitLocations
     {-# INLINE summarize #-}
     simplifierName _ = "(Pointing) Remove possibilities by locating alignment of values"
 
@@ -287,7 +285,7 @@ instance (ValueConstraint a) => Simplifier SimplifyDigitTuples Grid a where
     {-# INLINE simplify #-}
     explain _ _ = explainSummary explainTuples
     {-# NOINLINE explain #-}
-    summarize _ = digitLocations
+    summarize _ = perCell digitLocations
     {-# INLINE summarize #-}
     simplifierName _ = "Locate tuples based on possible locations of digits"
 

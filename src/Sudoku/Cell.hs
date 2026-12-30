@@ -202,14 +202,15 @@ isPossibly :: forall a. Cell a -> Bool
 isPossibly = not . isKnown
 
 cellToWord16# :: Cell a -> Word16
-cellToWord16# (KnownRepr (W16# !w)) = W16# ((w `Exts.uncheckedShiftLWord16#` 1#) `Exts.orWord16#` 1#Word16)
-cellToWord16# (Possibly (CellSet (BS.BitSet (W16# !w)))) = W16# (w `Exts.uncheckedShiftLWord16#` 1#)
+cellToWord16# (KnownRepr (W16# !w)) =
+    W16# ((1#Word16 `Exts.uncheckedShiftLWord16#` Exts.word2Int# (Exts.word16ToWord# w)) `Exts.orWord16#` 0x8000#Word16)
+cellToWord16# (Possibly (CellSet (BS.BitSet w))) = w
 {-# INLINE [4] cellToWord16# #-}
 
 word16ToCell# :: Word16 -> Cell a
-word16ToCell# (W16# !w) = case Exts.andWord16# w 1#Word16 of
-    1#Word16 -> KnownRepr (W16# (w `Exts.uncheckedShiftRLWord16#` 1#))
-    _ -> Possibly (CellSet (BS.BitSet (W16# (w `Exts.uncheckedShiftRLWord16#` 1#))))
+word16ToCell# (W16# !w) = case w `Exts.andWord16#` 0x8000#Word16 of
+    0#Word16 -> Possibly (CellSet (BS.BitSet (W16# w)))
+    _ -> KnownRepr (W16# (Exts.wordToWord16# (Exts.ctz16# (Exts.word16ToWord# w))))
 {-# INLINE [4] word16ToCell# #-}
 
 {-# RULES
