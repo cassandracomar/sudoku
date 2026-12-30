@@ -21,32 +21,27 @@ multi-repl: True
 --         flags: +arch-native
 program-options
     ghc-options:
-                 -mavx
-                 -mavx2
-                 -mbmi
-                 -mbmi2
-                 -msse
-                 -msse2
-                 -msse3
-                 -msse4
+                 -fllvm
                  -msse4.2
-                 -mavx512cd
+                 -mbmi2
+                 -mavx2
+                 -mfma
                  -fproc-alignment=64
 
-                 -optc-O3
-                 -opta-O3
-                 -opta-flto=thin
-                 -opta-fuse-linker-plugin
-                 -opta-ffat-lto-objects
-                 -opta-fauto-profile=profile.afdo
-                 -optl-O3
-                 -optl-fuse-linker-plugin
-                 -optl-flto=thin
-                 -optl-fuse-ld=gold
-                 -optl-fauto-profile=profile.afdo
-                 -optl--for-linker=--gc-sections
-                 -optl--for-linker=-O3
-                 -optl-ffat-lto-objects
+                 -- -optc-O3
+                 -- -opta-O3
+                 -- -opta-flto=thin
+                 -- -opta-fuse-linker-plugin
+                 -- -opta-ffat-lto-objects
+                 -- -opta-fauto-profile=profile.afdo
+                 -- -optl-O3
+                 -- -optl-fuse-linker-plugin
+                 -- -optl-flto=thin
+                 -- -optl-fuse-ld=gold
+                 -- -optl-fauto-profile=profile.afdo
+                 -- -optl--for-linker=--gc-sections
+                 -- -optl--for-linker=-O3
+                 -- -optl-ffat-lto-objects
                  -fsplit-sections
                  -funbox-strict-fields
                  -- inline aggressively to ensure lenses/polymorphic functions are fully saturated at concrete types
@@ -84,8 +79,6 @@ program-options
                  -- -ddump-rules
                  -- -ddump-rule-firings
                  -- -ddump-rule-rewrites
-                 -ddump-to-file
-                 -ddump-simpl
                  -dno-typeable-binds
                  -dsuppress-coercions
                  -dsuppress-idinfo

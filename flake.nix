@@ -303,7 +303,10 @@
           settings = {
             text-show.extraConfigureFlags = ["--ghc-options=-fexpose-all-unfoldings"];
             tasty-falsify.check = false;
-            simdy.extraBuildTools = [ghcLlvmTools];
+            simdy = {
+              extraBuildTools = [ghcLlvmTools];
+              cabalFlags.haswell = true;
+            };
           };
 
           devShell = {

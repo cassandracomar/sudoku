@@ -1,6 +1,7 @@
 -- | calculate region summaries by parallelizing across one lane for every cell in the region
 module Sudoku.Lanes where
 
+import Data.Simdy.Bits (Boolean)
 import GHC.Word (Word16)
 import Sudoku.Cell (Cell)
 
