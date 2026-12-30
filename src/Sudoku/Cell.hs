@@ -43,7 +43,7 @@ import Data.Vector.Generic.Mutable qualified as VG
 import Data.Vector.Primitive qualified as VP
 import Data.Vector.Unboxed qualified as VU
 import Data.Vector.Unboxed.Mutable qualified as MVU
-import Data.Word16Set qualified as A.BS
+import Data.Word16Set qualified as BS
 import GHC.Exts qualified as Exts
 
 $( singletons
@@ -146,9 +146,9 @@ instance Show Digit where
 
 type role CellSet phantom
 
-newtype CellSet a = CellSet {_bitSet :: A.BS.BitSet a}
+newtype CellSet a = CellSet {_bitSet :: BS.BitSet a}
     deriving (Generic)
-    deriving (Semigroup, Monoid) via A.BS.BitSet a
+    deriving (Semigroup, Monoid) via BS.BitSet a
     deriving (Ord, Eq, VP.Prim) via Word16
 
 instance (NFData a) => NFData (CellSet a)
@@ -165,12 +165,12 @@ instance VU.Unbox (CellSet a)
 
 instance (Enum a, Bounded a, TextShow a) => TextShow (CellSet a) where
     showb (CellSet ps) =
-        if A.BS.size ps < 5
+        if BS.size ps < 5
             then
                 "("
-                    <> ( fold (replicate (fromIntegral (4 - A.BS.size ps + 1)) (showbLitChar ' '))
-                            <> ( fold (intersperse (showbLitChar ' ') (map showb $ A.BS.toList ps))
-                                    <> ( fold (replicate (fromIntegral (4 - A.BS.size ps + 1)) (showbLitChar ' '))
+                    <> ( fold (replicate (fromIntegral (4 - BS.size ps + 1)) (showbLitChar ' '))
+                            <> ( fold (intersperse (showbLitChar ' ') (map showb $ BS.toList ps))
+                                    <> ( fold (replicate (fromIntegral (4 - BS.size ps + 1)) (showbLitChar ' '))
                                             <> ")"
                                        )
                                )
@@ -203,13 +203,13 @@ isPossibly = not . isKnown
 
 cellToWord16# :: Cell a -> Word16
 cellToWord16# (KnownRepr (W16# !w)) = W16# ((w `Exts.uncheckedShiftLWord16#` 1#) `Exts.orWord16#` 1#Word16)
-cellToWord16# (Possibly (CellSet (A.BS.BitSet (W16# !w)))) = W16# (w `Exts.uncheckedShiftLWord16#` 1#)
+cellToWord16# (Possibly (CellSet (BS.BitSet (W16# !w)))) = W16# (w `Exts.uncheckedShiftLWord16#` 1#)
 {-# INLINE [4] cellToWord16# #-}
 
 word16ToCell# :: Word16 -> Cell a
 word16ToCell# (W16# !w) = case Exts.andWord16# w 1#Word16 of
     1#Word16 -> KnownRepr (W16# (w `Exts.uncheckedShiftRLWord16#` 1#))
-    _ -> Possibly (CellSet (A.BS.BitSet (W16# (w `Exts.uncheckedShiftRLWord16#` 1#))))
+    _ -> Possibly (CellSet (BS.BitSet (W16# (w `Exts.uncheckedShiftRLWord16#` 1#))))
 {-# INLINE [4] word16ToCell# #-}
 
 {-# RULES
@@ -248,7 +248,7 @@ instance (TextShow a, Enum a, Bounded a, VU.IsoUnbox a Word16) => Show (Cell a) 
 type CellPos = (Word8, Word8, Word8)
 
 mkCell :: (Enum a, Bounded a) => Cell a
-mkCell = Possibly (CellSet (A.BS.fromList [minBound .. maxBound]))
+mkCell = Possibly (CellSet (BS.fromList [minBound .. maxBound]))
 
 mkKnown :: (VU.IsoUnbox a Word16) => a -> Cell a
 mkKnown = KnownRepr . toURepr
@@ -376,8 +376,8 @@ locIdx loc ri = (ri, loc) ^. _majorMinor . _3 . to (+ negate 1) . enumerated
 
 makeLenses ''CellSet
 makePrisms ''CellSet
-makeLenses ''A.BS.BitSet
-makePrisms ''A.BS.BitSet
+makeLenses ''BS.BitSet
+makePrisms ''BS.BitSet
 
 _Known :: forall a. (IsoUnbox a Word16) => Prism' (Cell a) a
 _Known =
@@ -407,10 +407,10 @@ showLoc = toString . showLocB
 
 -- | a `Traversal` that targets `Cell`s that can possibly take a particular value in the solved `Grid`
 possibly :: (Enum a, Bounded a) => a -> Traversal' (Cell a) (Cell a)
-possibly d = filtered (maybe False (A.BS.member d) . (^? _Possibly . _CellSet))
+possibly d = filtered (maybe False (BS.member d) . (^? _Possibly . _CellSet))
 {-# INLINE possibly #-}
 
 -- | a `Traversal` that targets `Cell`s that can take any of the values in the provided `CellSet`
 possiblyOf :: (Enum a, Bounded a) => CellSet a -> Traversal' (Cell a) (Cell a)
-possiblyOf (CellSet ds) = filteredBy (_Possibly . _CellSet . filtered (not . A.BS.null . A.BS.intersection ds))
+possiblyOf (CellSet ds) = filteredBy (_Possibly . _CellSet . filtered (not . BS.null . BS.intersection ds))
 {-# INLINE possiblyOf #-}

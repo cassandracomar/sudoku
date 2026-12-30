@@ -192,15 +192,15 @@ collectSummaries ::
     forall f (s :: Type -> Type) a.
     (SimplifierConstraint f s a) =>
     f -> s a -> Summary (SummVec f) (MonoidFor f a) a
-collectSummaries f = summarizeWithContradictions @(Mutable (SummVec f)) @(SummVec f) (gridLens . cells) (summarize @_ @s f)
+collectSummaries f = summarizeWithContradictions @(SummVec f) (gridLens . cells) (summarize @_ @s f)
 
 fullSimplifyStep :: forall f s a. (SimplifierConstraint f s a) => f -> s a -> SimplifierResult s a
 fullSimplifyStep f g
     | HS.null detectedContras = Successful g' exps isSolved
     | otherwise = Contradicted g' detectedContras exps
   where
-    (!contras, !solvedSumms, !summs) = collectSummaries f g
-    !isSolved = checkSolved solvedSumms
+    (!contras, !summs) = collectSummaries f g
+    !isSolved = checkSolved contras
     !detectedContras = testForContradictions contras
     !summs' = updateSummaries f g summs
     -- shortcut calculating the new grid if the current grid is already solved

@@ -23,9 +23,9 @@ import Sudoku.Grid
 
 import Data.Set qualified as S
 import Data.Vector.Unboxed qualified as VU
-import Data.Word16Set qualified as A.BS
+import Data.Word16Set qualified as BS
 
-type Contradicted a = A.BS.BitSet a
+type Contradicted a = BS.BitSet a
 
 type SudokuT m a = LogicStateT (Contradicted a) (Grid a) m
 
@@ -42,7 +42,7 @@ runSudokuT ::
     forall a m.
     (Monad m, MonadFail m) =>
     SolverOptions -> Grid a -> SudokuT (ReaderT SolverOptions (WriterT (BacktrackStateLog a) m)) a (Grid a) -> m (Grid a)
-runSudokuT opts = (A.BS.empty @a,) >>> observeT >>>> flip runReaderT opts >>> runWriterT >>> fmap fst
+runSudokuT opts = (BS.empty @a,) >>> observeT >>>> flip runReaderT opts >>> runWriterT >>> fmap fst
 {-# INLINE runSudokuT #-}
 
 makeLenses ''BacktrackState
@@ -104,17 +104,17 @@ function and the latter is used to update the `Grid` backtracking began on.
 -}
 attemptToContradict ::
     (Monad m, MonadWriter (BacktrackStateLog a) m, Eq a, Enum a, Bounded a, VU.Unbox (Cell a), Ord a, VU.IsoUnbox a Word16) =>
-    (SudokuT m a (Grid a) -> SudokuT m a (Grid a)) -> CellPos -> SudokuT m a ()
+    (Grid a -> SudokuT m a (Grid a)) -> CellPos -> SudokuT m a ()
 attemptToContradict act loc =
     choosePossible loc >>- \cell -> join . backtrack $ do
         _2 . ix loc .= cell
         g <- use _2
-        lnot $ act (return g)
-        _1 %= A.BS.insert (d cell)
+        lnot $ act g
+        _1 %= BS.insert (d cell)
         lift $ tell [BacktrackState g loc (d cell)]
-        _2 . ix loc . _Possibly . _CellSet %= A.BS.delete (d cell)
+        _2 . ix loc . _Possibly . _CellSet %= BS.delete (d cell)
   where
     d cell = cell ^. singular _Known
 {-# SPECIALIZE INLINE attemptToContradict ::
-    (Sudoku Digit (Grid Digit) -> Sudoku Digit (Grid Digit)) -> CellPos -> Sudoku Digit ()
+    (Grid Digit -> Sudoku Digit (Grid Digit)) -> CellPos -> Sudoku Digit ()
     #-}

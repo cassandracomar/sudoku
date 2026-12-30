@@ -37,7 +37,7 @@ import Data.Set qualified as S
 import Data.Text.Lazy.IO qualified as T
 import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as VU
-import Data.Word16Set qualified as A.BS
+import Data.Word16Set qualified as BS
 
 ensure :: (Alternative f) => (a -> Bool) -> a -> f a
 ensure p a = a <$ guard (p a)
@@ -152,8 +152,8 @@ textShow = toLazyText . showb
 data Tuple a = Tuple
     { _tupleRegion :: {-# UNPACK #-} !RegionIndicator
     , _tupleRegionNumber :: {-# UNPACK #-} !Int
-    , _tupleCells :: {-# UNPACK #-} !(A.BS.BitSet a)
-    , _tupleDigits :: {-# UNPACK #-} !(A.BS.BitSet a)
+    , _tupleCells :: {-# UNPACK #-} !(BS.BitSet a)
+    , _tupleDigits :: {-# UNPACK #-} !(BS.BitSet a)
     }
     deriving (Eq, Ord, Generic)
 
@@ -236,9 +236,9 @@ indicesAcross Row r = [(r', c', b') | (r', c', b') <- allIndicesV, r == r']
 indicesAcross Column c = [(r', c', b') | (r', c', b') <- allIndicesV, c == c']
 indicesAcross Box b = [(r', c', b') | (r', c', b') <- allIndicesV, b == b']
 
-allSame :: (Enum a, Bounded a) => RegionIndicator -> Int -> (CellPos -> CellPos -> Bool) -> A.BS.BitSet a -> Bool
+allSame :: (Enum a, Bounded a) => RegionIndicator -> Int -> (CellPos -> CellPos -> Bool) -> BS.BitSet a -> Bool
 allSame ri i p minors
-    | A.BS.null minors = False
+    | BS.null minors = False
     | otherwise = all (p (head locs)) locs -- safety: we already checked that the set we started from was non-empty
   where
     locs = minors ^.. bsfolded . to fromEnum . to (+ 1) . to (ri,i,) . re _majorMinor . _2
@@ -273,7 +273,7 @@ l @\\ m = \g -> differenceOn g l m
 infixl 4 @\\
 
 removePossibilitiesOf :: (Enum a, Bounded a) => Fold s a -> s -> Cell a -> Cell a
-removePossibilitiesOf l s = over (_Possibly . _CellSet) (A.BS.\\ A.BS.fromList (s ^.. l))
+removePossibilitiesOf l s = over (_Possibly . _CellSet) (BS.\\ BS.fromList (s ^.. l))
 {-# INLINE removePossibilitiesOf #-}
 
 removePossibilitiesOfOn ::
