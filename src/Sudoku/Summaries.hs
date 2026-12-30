@@ -219,7 +219,7 @@ occursTooFew :: (KnownNat n) => IndexedFold a a (OccursExactly n a)
 occursTooFew = ifolding (Identity . (,OccursTooFew 1 <> OccursTooFew 0))
 {-# INLINE occursTooFew #-}
 
-data Seen a = Seen {_atLeastOnce, _atLeastTwice :: !(BS.BitSet a)}
+data Seen a = Seen {_atLeastOnce, _atLeastTwice :: {-# UNPACK #-} !(BS.BitSet a)}
 
 type role Seen phantom
 
@@ -407,13 +407,7 @@ in each `Row`\/`Column`\/`Box`.
 -}
 summaryOf ::
     forall v1 v2 a m1 m2 c s.
-    ( Monoid m1
-    , Monoid m2
-    , Enum a
-    , Bounded a
-    , VG.Vector v1 m1
-    , VG.Vector v2 m2
-    ) =>
+    (Monoid m1, Monoid m2, Enum a, Bounded a, VG.Vector v1 m1, VG.Vector v2 m2) =>
     IndexedFold CellPos s c
     -> Fold c (AcrossRegion (Into (VG.Mutable v1) m1))
     -> Fold c (AcrossRegion (Into (VG.Mutable v2) m2))
@@ -439,7 +433,7 @@ applySummary ::
     (b -> c) -> (c -> CellPos -> a -> a) -> Lens' s (VU.Vector a) -> RegionSummaries v b -> s -> s
 applySummary mk f sel summs = sel . cells %@~ (toSumms >>= f)
   where
-    getSummary !rl !i = mk ((summs ^. rl . byRegion) VG.! (fromIntegral i - 1))
+    getSummary !rl !i = mk $ (summs ^. rl . byRegion) VG.! (fromIntegral i - 1)
     toSumms (!r, !c, !b) = getSummary rows r <> getSummary columns c <> getSummary boxes b
 {-# INLINE applySummary #-}
 
@@ -486,7 +480,7 @@ data ExplainDesc a
 
 instance (TextShow a, Enum a, Bounded a) => TextShow (ExplainDesc a) where
     showb (AlreadyKnown ri i cs) = "In " <> showb ri <> " " <> showb (i + 1) <> ": " <> showb (BS.toList cs) <> " are already known."
-    showb (SinglePoss ri i d) = "In  " <> showb ri <> " " <> showb (i + 1) <> ": cell can only take a single value, " <> showb d
+    showb (SinglePoss ri i d) = "In " <> showb ri <> " " <> showb (i + 1) <> ": cell can only take a single value, " <> showb d
     showb (SingleLoc ri i cs) = "Hidden Single in " <> showb ri <> " " <> showb (i + 1) <> ": " <> showb (BS.toList cs)
     showb (PointingDesc d srcs ri i locs) =
         "Pointing: "
@@ -622,9 +616,7 @@ digitCounting = ito (,Sum 1)
 
 -- | a `Fold` producing a map for each `Cell` that tracks how many possible locations for a value remain, across it's `Row`\/`Column`\/`Box`
 countedPoss ::
-    forall a.
-    (Enum a, Bounded a, Ord a, VU.IsoUnbox a Word16, KnownNat (BM.BucketCount a)) =>
-    IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Seen a))
+    forall a. (BM.Bucketed a a, VU.IsoUnbox a Word16) => IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Seen a))
 countedPoss = iconstantly $ ifolding @Identity (pure . over _2 seen)
   where
     seen cell = Seen (foldOf (_Possibly . _CellSet) cell) BS.empty
@@ -634,7 +626,7 @@ countedPoss = iconstantly $ ifolding @Identity (pure . over _2 seen)
 this should never exceed 1!
 -}
 countedKnowns ::
-    (Enum a, Bounded a, KnownNat (BM.BucketCount a), Ord a, VU.IsoUnbox a Word16) =>
+    (BM.Bucketed a a, VU.IsoUnbox a Word16) =>
     IndexedFold CellPos (CellPos, Cell a) (AcrossRegion (Into MVU.MVector (BM.BitMap a (Sum Int))))
 countedKnowns = iconstantly $ ifolding (Identity . over _2 (BM.bitMapInto (_Known . digitCounting)))
 {-# INLINE countedKnowns #-}
@@ -711,7 +703,6 @@ type Summary v m a =
 type ValueConstraint a =
     ( VU.Unbox a
     , VU.IsoUnbox a Word16
-    , VU.Unbox a
     , Enum a
     , Bounded a
     , Ord a
@@ -722,19 +713,13 @@ type ValueConstraint a =
     , Geometry a
     )
 
-{- | provides three summaries:
-  1. a summary to check whether the grid is contradicted
-  2. a summary to check whether the grid is solved
-  3. the requested summary for the simplifier
+{- | provides two summaries:
+  1. a summary to check whether the grid is contradicted/solved
+  2. the requested summary for the simplifier
 -}
 summarizeWithContradictions ::
     forall v a m s.
-    ( VG.Vector v m
-    , IsoUnbox a Word16
-    , Ord a
-    , BM.Bucketed a a
-    , Monoid m
-    ) =>
+    (VG.Vector v m, IsoUnbox a Word16, BM.Bucketed a a, Monoid m, Ord a) =>
     IndexedTraversal' CellPos s (Cell a)
     -> Fold (CellPos, Cell a) (AcrossRegion (Into (VG.Mutable v) m))
     -> s
@@ -779,7 +764,7 @@ already discovered `Contradictions`, describing them in the process.
 -}
 regionalContradictionsTest ::
     forall a.
-    (Enum a, Bounded a, Hashable a, KnownNat (BM.BucketCount a)) =>
+    (Hashable a, BM.Bucketed a a) =>
     RegionIndicator
     -> HS.HashSet (ContradictionDesc Int a)
     -> Int
@@ -797,12 +782,11 @@ regionalContradictionsTest !ri !res !l (Contradictions !empt !poss (Seen !once !
 suitable for output.
 -}
 testForContradictions ::
-    (Ord a, Enum a, Bounded a, Hashable a, KnownNat (BM.BucketCount a)) =>
-    RegionSummaries VU.Vector (Contradictions a) -> HS.HashSet (ContradictionDesc Int a)
+    (Hashable a, BM.Bucketed a a) => RegionSummaries VU.Vector (Contradictions a) -> HS.HashSet (ContradictionDesc Int a)
 testForContradictions !summs = mempty & testAcross Row . testAcross Column . testAcross Box
   where
     testAcross !ri !e = VU.ifoldl' (regionalContradictionsTest ri) e (summs ^. ix ri . byRegion)
-{-# INLINE testForContradictions #-}
+{-# SPECIALIZE testForContradictions @Digit #-}
 
 {-# RULES
 "unionWith/tipR" forall f t1. MS.unionWithKey f t1 MM.Nil = t1

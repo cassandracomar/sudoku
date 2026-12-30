@@ -3,8 +3,10 @@
 module Sudoku.Solver where
 
 import Control.Applicative (Alternative (..), (<**>))
+import Control.Category ((>>>))
 import Control.Lens
 import Control.Monad (foldM, guard, unless, when, (>=>))
+import Control.Monad.Fix (fix)
 import Control.Monad.RWS.Lazy (MonadState (put))
 import Data.Aeson (eitherDecodeStrict')
 import Data.Function (on)
@@ -83,28 +85,30 @@ runCheapSimplifier !f !g = gridNotContradicted g >> alreadySolved g <|> runSimpl
 i.e. if we've marked some cells as `Known`, we should make sure that we remove impossible values from cells before
 running the next simplifier.
 -}
-runCheapSimplifiers :: forall m a. (SolverMonad m, ValueConstraint a) => (Grid a) -> m (Grid a)
-runCheapSimplifiers !g =
+runCheapSimplifiers :: forall m a. (SolverMonad m, ValueConstraint a) => m (Grid a) -> m (Grid a)
+runCheapSimplifiers = fix $ \rec mg -> do
+    g <- mg
     gridNotContradicted g
         >> alreadySolved g <|> do
             g' <- foldM (flip runCheapSimplifier) g cheapSimplifiers
-            cannotProgress g g' <|> runCheapSimplifiers g'
+            cannotProgress g g' <|> rec (pure g')
 {-# SPECIALIZE runCheapSimplifiers @(Sudoku Digit) @Digit #-}
 
 runExpensiveSimplifier :: forall m a. (SolverMonad m, ValueConstraint a) => Simplify Grid a -> Grid a -> m (Grid a)
 runExpensiveSimplifier !f !g =
     alreadySolved g <|> do
         g' <- runSimplifierOnce f g
-        cannotProgress g g' <|> runCheapSimplifiers g'
+        cannotProgress g g' <|> runCheapSimplifiers (pure g')
 {-# INLINE runExpensiveSimplifier #-}
 
 -- | run each expensive strategy in sequence, interleaving strategies that should be run in between every pair of steps.
-runExpensiveSimplifiers :: forall m a. (SolverMonad m, ValueConstraint a) => Grid a -> m (Grid a)
-runExpensiveSimplifiers !g =
+runExpensiveSimplifiers :: forall m a. (SolverMonad m, ValueConstraint a) => m (Grid a) -> m (Grid a)
+runExpensiveSimplifiers = fix $ \rec mg -> do
+    g <- mg
     gridNotContradicted g
         >> alreadySolved g <|> do
             g' <- foldM (flip runExpensiveSimplifier) g expensiveSimplifiers
-            cannotProgress g g' <|> runExpensiveSimplifiers g'
+            cannotProgress g g' <|> rec (pure g')
 {-# SPECIALIZE runExpensiveSimplifiers @(Sudoku Digit) @Digit #-}
 
 parseGrid :: String -> IO (Grid Digit)
@@ -147,8 +151,8 @@ trying all of the aforementioned strategies recursively just to eliminate a sing
 -}
 runBasicSolver :: (SolverMonad m, ValueConstraint a) => Grid a -> m (Grid a)
 runBasicSolver g = do
-    g' <- runCheapSimplifiers g
-    cannotProgress g g' <|> runExpensiveSimplifiers g'
+    g' <- runCheapSimplifiers (pure g)
+    cannotProgress g g' <|> runExpensiveSimplifiers (pure g')
 {-# SPECIALIZE runBasicSolver @(Sudoku Digit) @Digit #-}
 
 printNotice :: (SolverMonad m) => [Builder] -> m ()
@@ -213,14 +217,15 @@ TODO: there's more information available from `attemptToContradict` than we're a
       that we can write-in a few values for `Cell`s in such grids as we'll probably find some that take the same value,
       whatever the outcome.
 -}
-runBacktrackingSolver :: (ValueConstraint a) => Grid a -> Sudoku a (Grid a)
-runBacktrackingSolver g_ = do
+runBacktrackingSolver :: (ValueConstraint a) => Sudoku a (Grid a) -> Sudoku a (Grid a)
+runBacktrackingSolver mg = do
+    g_ <- mg
     g <- runBasicSolver g_
     reportIfSolved g
     cannotProgress g_ g <|> do
         g' <- go (findRestrictedCells g ^.. folded . _1) g
         reportIfSolved g'
-        cannotProgress g g' <|> runBacktrackingSolver g'
+        cannotProgress g g' <|> runBacktrackingSolver (pure g')
   where
     removePoss loc cs = ix loc . _Possibly . _CellSet %~ (BS.\\ cs)
     addContra loc = contradictionSearched %~ S.insert loc
@@ -239,6 +244,10 @@ runBacktrackingSolver g_ = do
     go [] g = return g
 {-# SPECIALIZE runBacktrackingSolver @Digit #-}
 
+runBacktrackingSolver' :: (ValueConstraint a) => Grid a -> Sudoku a (Grid a)
+runBacktrackingSolver' = pure >>> runBacktrackingSolver
+{-# SPECIALIZE runBacktrackingSolver' @Digit #-}
+
 displayStartNotice :: (ValueConstraint a) => Grid a -> Sudoku a ()
 displayStartNotice = reportWithVerbosity >=> printQuiet . toLazyText . unlinesB
   where
@@ -248,4 +257,4 @@ displayStartNotice = reportWithVerbosity >=> printQuiet . toLazyText . unlinesB
 
 -- | interface to the solver: run the backtracking solver and strip away the intervening monads such that we're left with an `IO` action.
 runSolver :: SolverOptions -> Grid Digit -> IO (Grid Digit)
-runSolver opts = (*>) <$> displayStartNotice <*> runBacktrackingSolver <**> runSudokuT opts
+runSolver opts = (*>) <$> displayStartNotice <*> runBacktrackingSolver' <**> runSudokuT opts

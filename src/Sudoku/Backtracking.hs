@@ -104,18 +104,17 @@ of the state while we track values we've contradicted in `loc` in the global sta
 function and the latter is used to update the `Grid` backtracking began on.
 -}
 attemptToContradict ::
+    forall m a.
     (Monad m, MonadWriter (BacktrackStateLog a) m, Eq a, Enum a, Bounded a, VU.Unbox (Cell a), Ord a, VU.IsoUnbox a Word16) =>
-    (Grid a -> SudokuT m a (Grid a)) -> CellPos -> SudokuT m a ()
+    (SudokuT m a (Grid a) -> SudokuT m a (Grid a)) -> CellPos -> SudokuT m a ()
 attemptToContradict act loc =
     choosePossible loc >>- \cell -> join . backtrack $ do
         _2 . ix loc .= cell
         g <- use _2
-        lnot $ act g
+        lnot $ act (pure g)
         _1 %= BS.insert (d cell)
         lift $ tell [BacktrackState g loc (d cell)]
         _2 . ix loc . _Possibly . _CellSet %= BS.delete (d cell)
   where
     d cell = cell ^. singular _Known
-{-# SPECIALIZE INLINE attemptToContradict ::
-    (Grid Digit -> Sudoku Digit (Grid Digit)) -> CellPos -> Sudoku Digit ()
-    #-}
+{-# SPECIALIZE INLINE attemptToContradict @IO @Digit #-}
