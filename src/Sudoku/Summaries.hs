@@ -576,7 +576,7 @@ summaryOf l (RowInto f1) (RowInto f2) g = runST $ initialize3x2 >>= \s -> forM_ 
   where
     n = size @a
     v = g ^. l
-    initialize = MVG.replicate 16 mempty
+    initialize = MVG.new 16
     initialize3 = Regions <$> initialize <*> initialize <*> initialize
     initialize3x2 = (,) <$> initialize3 <*> initialize3
 
