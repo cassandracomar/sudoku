@@ -1,4 +1,5 @@
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE Strict #-}
 {-# LANGUAGE UnboxedTuples #-}
 
 -- | calculate region summaries by parallelizing across one lane for every cell in the region
@@ -18,6 +19,7 @@ import Sudoku.Cell (Cell, RegionIndicator (..), Vector (V_Cell))
 import Sudoku.Grid (Geometry, boxH, boxW, size)
 import Unsafe.Coerce (unsafeCoerce)
 
+import Data.Bits qualified as Bits
 import Data.Simdy.MinMax qualified as S
 import Data.Vector.Primitive qualified as VP
 import Data.Vector.Unboxed qualified as VU
@@ -123,33 +125,43 @@ repeatBoxes (MkWord16X16 v) = case zero of
 -- only for masks whose lanes are all 0 or 0xFFFF
 keep :: Lane -> Lane -> Lane
 keep mask x = S.min mask x
+{-# INLINE keep #-}
 
 flipMask :: Lane -> Lane
 flipMask mask = broadcast 0xFFFF - mask
+{-# INLINE flipMask #-}
 
 isTagged, known, poss, single :: Lane -> Lane
 isTagged x = spread (nonZero (S.max x (broadcast 0x7FFF) - broadcast 0x7FFF))
 known x = keep t x - keep t tag where t = isTagged x
 poss x = keep (flipMask (isTagged x)) x
 single x = keep (flipMask (spread (nonZero (clearLowest p)))) p where p = poss x
+{-# INLINE isTagged #-}
+{-# INLINE known #-}
+{-# INLINE poss #-}
+{-# INLINE single #-}
 
 onlyWhere :: Lane -> Int -> Lane -> Lane
 onlyWhere labels k = keep (nonZero (labels - broadcast (fromIntegral k)) - one)
+{-# INLINE onlyWhere #-}
 
 laneNumber :: forall a. (Geometry a) => Lane
 laneNumber = packX16 (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+{-# INLINE laneNumber #-}
 
 bandOf :: forall a. (Geometry a) => Lane
 bandOf = packX16 (0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5) -- for boxH = 3
+{-# INLINE bandOf #-}
 
 positions0 :: forall a. (Geometry a) => RegionIndicator -> Int -> Lane
 positions0 Row _ = digitBits
-positions0 Column r = broadcast (2 ^ r)
-positions0 Box r = inBoxRow * broadcast (2 ^ (r `rem` boxH @a * boxW @a))
+positions0 Column r = broadcast (1 `Bits.unsafeShiftL` r)
+positions0 Box r = inBoxRow * broadcast (1 `Bits.unsafeShiftL` (r `rem` boxH @a * boxW @a))
   where
     inBoxRow = case boxW @a of
         3 -> packX16 (1, 2, 4, 1, 2, 4, 1, 2, 4, 1, 2, 4, 1, 2, 4, 1)
         _ -> error "positions0: unsupported box width"
+{-# INLINE positions0 #-}
 
 -- the bit for each cell's position within its region, counting from 1 like `ortho` does
 positions :: forall a. (Geometry a) => RegionIndicator -> Int -> Lane

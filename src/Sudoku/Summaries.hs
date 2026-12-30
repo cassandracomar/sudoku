@@ -920,7 +920,7 @@ mkSeenLanes cs = SeenLanes (known cs) zero
 
 mkContraLanes ::
     forall a. (Geometry a) => RegionIndicator -> Int -> Lane -> Lanes (Contradictions a)
-mkContraLanes ri r cs = ContraLanes (UnionLanes (isEmpty cs S..&. positions @a ri r)) (BitSetLanes (poss cs)) (mkSeenLanes cs)
+mkContraLanes ri r cs = ContraLanes (UnionLanes (keep (isEmpty cs) (positions @a ri r))) (BitSetLanes (poss cs)) (mkSeenLanes cs)
 {-# INLINE mkContraLanes #-}
 
 -- | track each `Digit` to see if it has been placed in a single region.
