@@ -53,7 +53,7 @@ clearLowest x = x .&. (x - one)
 loadLane :: forall a. (Geometry a) => VU.Vector (Cell a) -> Int -> Lane
 loadLane (V_Cell (VP.Vector (I# off) _ (ByteArray arr))) r
     | start <= lastStart = at start
-    | otherwise = dropLanes (start - lastStart) (at lastStart)
+    | otherwise = dropLanes (16 - n) (at lastStart)
   where
     n = size @a
     start = r * n
@@ -80,6 +80,7 @@ dropLanes n (MkWord16X16 v) = case broadcast 0 of
         7 ->
             MkWord16X16 (shuffleWord16X16# v z (# 7#, 8#, 9#, 10#, 11#, 12#, 13#, 14#, 15#, 16#, 17#, 18#, 19#, 20#, 21#, 22# #))
         _ -> error "dropLanes: unsupported distance"
+{-# INLINE dropLanes #-}
 
 -- sound as long as `v`'s vector is a newtype around a primitive Word16 vector
 rawWords :: (VU.IsoUnbox v Word16) => VU.MVector s v -> VP.MVector s Word16
@@ -166,20 +167,24 @@ positions0 Box r = inBoxRow * broadcast (1 `Bits.unsafeShiftL` (r `rem` boxH @a 
 -- the bit for each cell's position within its region, counting from 1 like `ortho` does
 positions :: forall a. (Geometry a) => RegionIndicator -> Int -> Lane
 positions ri r = let p = positions0 @a ri r in p + p
+{-# INLINE positions #-}
 
 -- lane d holds digit d's bit
 digitBits :: Lane
 digitBits = packX16 (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 0)
+{-# INLINE digitBits #-}
 
 -- 0xFFFF in lane d if d is in the set
 flags :: BS.BitSet a -> Lane
 flags (BS.BitSet m) = spread (nonZero (broadcast m .&. digitBits))
+{-# INLINE flags #-}
 
 -- lane i holds the line of the box that position i is on. same as bandOf for 3x3, but not for other shapes
 lineOf :: forall a. (Geometry a) => Lane
 lineOf = case boxW @a of
     3 -> packX16 (0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5)
     _ -> error "lineOf: unsupported box width"
+{-# INLINE lineOf #-}
 
 -- the row's cells in box k, cycled across the register
 cycleBox :: forall a. (Geometry a) => Int -> Lane -> Lane
@@ -188,6 +193,7 @@ cycleBox k (MkWord16X16 v) = case (boxW @a, k) of
     (3, 1) -> MkWord16X16 (shuffleWord16X16# v v (# 3#, 4#, 5#, 3#, 4#, 5#, 3#, 4#, 5#, 3#, 4#, 5#, 3#, 4#, 5#, 3# #))
     (3, 2) -> MkWord16X16 (shuffleWord16X16# v v (# 6#, 7#, 8#, 6#, 7#, 8#, 6#, 7#, 8#, 6#, 7#, 8#, 6#, 7#, 8#, 6# #))
     _ -> error "cycleBox: unsupported box shape"
+{-# INLINE cycleBox #-}
 
 spreadBoxes :: forall a. (Geometry a) => Int -> Lane -> Lane
 spreadBoxes band (MkWord16X16 v) = case (boxH @a, boxW @a, band) of
