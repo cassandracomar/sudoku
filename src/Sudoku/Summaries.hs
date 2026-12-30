@@ -34,7 +34,7 @@ import GHC.TypeLits (Nat, natVal)
 import GHC.TypeLits.Singletons (KnownNat)
 import Language.Haskell.TH.Syntax (Lift (..))
 import Sudoku.Cell
-import Sudoku.Grid (allIndicesV, ensure)
+import Sudoku.Grid (Geometry, ensure)
 import TextShow (TextShow (showb), toString)
 import TextShow.Data.List (showbListWith)
 
@@ -475,11 +475,6 @@ updateSet :: (VG.Vector v b, Monoid b) => RegionSummaries v b -> CellPos -> b
 updateSet summs (r, c, b) = summs ^. ix Row . ix r <> summs ^. ix Column . ix c <> summs ^. ix Box . ix b
 {-# INLINE updateSet #-}
 
-cellUpdating ::
-    (VG.Vector v b) => (CellPos -> RegionSummaries v b -> Maybe a) -> IndexedFold CellPos (RegionSummaries v b) a
-cellUpdating f = ifolding (\summs -> V.mapMaybe (\loc -> fmap (loc,) (f loc summs)) allIndicesV)
-{-# INLINE cellUpdating #-}
-
 -- this doesn't include everything... need to figure out how to make the tuples search fit into this scheme
 data ExplainDesc a
     = AlreadyKnown !RegionIndicator !Int !(BS.BitSet a)
@@ -724,6 +719,7 @@ type ValueConstraint a =
     , Hashable a
     , NFData a
     , KnownNat (BM.BucketCount a)
+    , Geometry a
     )
 
 {- | provides three summaries:
@@ -791,7 +787,7 @@ regionalContradictionsTest ::
     -> HS.HashSet (ContradictionDesc Int a)
 regionalContradictionsTest !ri !res !l (Contradictions !empt !poss (Seen !once !twice)) = BS.foldl' (\r d -> HS.insert (CannotPlace d ri l) r) digitRepeated unplaceable
   where
-    sel = _Union . _CellSet . bsfolded . from enumerated . to (ri,l,) . from _majorMinor . _2
+    sel = _Union . _CellSet . bsfolded . from enumerated . to (ri,l + 1,) . from _majorMinor . _2
     !cellContras = foldlOf' sel (flip (HS.insert . NoFillForCell)) res empt
     !digitRepeated = BS.foldl' (\r d -> HS.insert (DigitRepeats d ri l) r) cellContras twice
     !unplaceable = completeDigitSet BS.\\ (once `BS.union` poss)

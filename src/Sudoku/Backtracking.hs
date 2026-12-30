@@ -86,12 +86,13 @@ findRestrictedCells g =
 {-# INLINE findRestrictedCells #-}
 
 choosePossible ::
+    forall m s a.
     (Alternative m, MonadLogic m, MonadState (s, Grid a) m, VU.Unbox (Cell a), Enum a, Bounded a, VU.IsoUnbox a Word16) =>
     CellPos -> m (Cell a)
 choosePossible loc =
     use (_2 . singular (ix loc))
         >>= foldrOf (_Possibly . _CellSet . bsfolded) (view (re _Known . to pure . to interleave)) empty
-{-# SPECIALIZE INLINE choosePossible :: CellPos -> Sudoku Digit (Cell Digit) #-}
+{-# SPECIALIZE INLINE choosePossible @(Sudoku Digit) @(BS.BitSet Digit) @Digit #-}
 
 {- | search for values a `Cell` cannot take. it's completely possible that the solver accidentally solves the puzzle while
 trying values for `Cell`s while trying to figure out what definitely doesn't work and why. however, because we're searching

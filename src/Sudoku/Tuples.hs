@@ -18,7 +18,13 @@ import Sudoku.Cell (
     _Possibly,
     _majorMinor,
  )
-import Sudoku.Grid
+import Sudoku.Grid (
+    Grid,
+    Tuple (Tuple),
+    knownTuples,
+    tupleCells,
+    tupleRegion,
+ )
 import Sudoku.Summaries (
     ExplainDesc (TupleDesc),
     RegionSummaries,
@@ -70,11 +76,11 @@ identifyTuples ::
     forall a.
     (BM.Bucketed a a) =>
     Word -> BS.BitSet a -> BM.BitMap a (BS.BitSet a) -> ([(BS.BitSet a, BS.BitSet a)], BS.BitSet a)
-identifyTuples size remaining valid = go size remaining BS.empty BS.empty ([], remaining)
+identifyTuples sz remaining valid = go sz remaining BS.empty BS.empty ([], remaining)
   where
     -- t: keys picked so far, u: union of their values
     go !need !rest !t !u !acc
-        | need == 0 = if BS.size u == size then ensureDisjoint acc (t, u) else acc
+        | need == 0 = if BS.size u == sz then ensureDisjoint acc (t, u) else acc
         | BS.size rest < need = acc
         | otherwise = case BS.first rest of
             Nothing -> acc
@@ -83,7 +89,7 @@ identifyTuples size remaining valid = go size remaining BS.empty BS.empty ([], r
                 rest' = BS.delete k rest
                 u' = u `BS.union` (valid BM.! k)
                 withK -- first try with k
-                    | BS.size u' > size = acc
+                    | BS.size u' > sz = acc
                     | otherwise = go (need - 1) rest' (BS.insert k t) u' acc
 
 identifyAllTuples ::

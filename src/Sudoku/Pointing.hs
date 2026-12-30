@@ -8,7 +8,7 @@ import Control.Lens
 import Data.Foldable (fold)
 import Foreign (unsafeShiftL)
 import Sudoku.Cell (Cell, CellPos, RegionIndicator (..), locIdx, _CellSet, _Possibly, _majorMinor)
-import Sudoku.Grid (Grid)
+import Sudoku.Grid (Geometry, Grid, boxH, boxW, size)
 import Sudoku.Summaries (ExplainDesc (..), LocationAlignment, RegionSummaries, completeDigitSet, imapRegionSummaries)
 
 import Data.BitMap qualified as BM
@@ -19,12 +19,12 @@ import Data.Word16Set qualified as BS
 type Removals a = BM.BitMap a (BS.BitSet a) -- position in region -> digits to remove
 
 -- a third of a row/column, or one row of a box
-third :: Int -> BS.BitSet a
-third k = BS.BitSet (0x7 `unsafeShiftL` (3 * k))
-{-# INLINE third #-}
+slice :: Int -> Int -> BS.BitSet a
+slice n k = BS.BitSet (((1 `unsafeShiftL` n) - 1) `unsafeShiftL` (n * k)) -- k-th run of n positions
+{-# INLINE slice #-}
 
-boxColumn :: Int -> BS.BitSet a
-boxColumn k = BS.BitSet (0x49 `unsafeShiftL` k) -- positions k, k+3, k+6
+boxColumn :: forall a. (Geometry a) => Int -> BS.BitSet a
+boxColumn k = foldMap (\j -> BS.singleton (toEnum (j * (boxW @a) + k))) [0 .. (boxH @a) - 1]
 {-# INLINE boxColumn #-}
 
 -- | digits whose remaining locations all fall within the given positions
@@ -33,40 +33,32 @@ confinedTo ps = BM.ifoldl' (\d acc ls -> if BS.null (ls BS.\\ ps) then BS.insert
 {-# INLINE confinedTo #-}
 
 -- | union of `f` over the two indices other than our own; `f` runs once per index
-fromOthers :: (Int -> BS.BitSet a) -> Int -> BS.BitSet a
-fromOthers f = \case
-    0 -> y <> z
-    1 -> x <> z
-    _ -> x <> y
+fromOthers :: Int -> (Int -> BS.BitSet a) -> Int -> BS.BitSet a
+fromOthers n f = \own -> VU.ifoldl' (\acc k x -> if k == own then acc else acc <> x) BS.empty xs
   where
-    x = f 0
-    y = f 1
-    z = f 2
+    xs = VU.generate n f
 {-# INLINE fromOthers #-}
 
 pointingRemovals ::
     forall a.
-    (BM.Bucketed a a) =>
+    (Geometry a) =>
     RegionSummaries VU.Vector (LocationAlignment a) -> RegionSummaries VU.Vector (Removals a)
 pointingRemovals summs = imapRegionSummaries (\ri i _ -> build (target ri (i - 1))) summs
   where
+    h = boxH @a
+    w = boxW @a
     region :: RegionIndicator -> Int -> LocationAlignment a
     region ri n = summs ^. ix ri . ix (fromIntegral n + 1)
 
-    build f = BM.fromList [(toEnum p, ds) | p <- [0 .. 8], let ds = f p, not (BS.null ds)]
+    build f = BM.fromList [(toEnum p, ds) | p <- [0 .. size @a - 1], let ds = f p, not (BS.null ds)]
 
-    target :: RegionIndicator -> Int -> Int -> BS.BitSet a
-    target Row r = \p -> outs (p `quot` 3)
+    target Row r = fromOthers h (\k -> confinedTo (slice w (r `rem` h)) (region Box ((r `quot` h) * h + k))) . (`quot` w)
+    target Column c = fromOthers w (\k -> confinedTo (boxColumn (c `rem` w)) (region Box (k * h + c `quot` w))) . (`quot` h)
+    target Box b = \p -> byRow (p `quot` w) <> byCol (p `rem` w)
       where
-        outs = fromOthers \k -> confinedTo (third (r `rem` 3)) (region Box ((r `quot` 3) * 3 + k))
-    target Column c = \p -> outs (p `quot` 3)
-      where
-        outs = fromOthers \k -> confinedTo (boxColumn (c `rem` 3)) (region Box (k * 3 + c `quot` 3))
-    target Box b = \p -> byRow (p `quot` 3) <> byCol (p `rem` 3)
-      where
-        (band, stack) = b `quotRem` 3
-        byRow = fromOthers \k -> confinedTo (third stack) (region Row (band * 3 + k))
-        byCol = fromOthers \k -> confinedTo (third band) (region Column (stack * 3 + k))
+        (band, stack) = b `quotRem` h
+        byRow = fromOthers h \k -> confinedTo (slice w stack) (region Row (band * h + k))
+        byCol = fromOthers w \k -> confinedTo (slice h band) (region Column (stack * w + k))
 {-# INLINE pointingRemovals #-}
 
 updateFromPointing ::
@@ -79,7 +71,7 @@ updateFromPointing summs loc = _Possibly . _CellSet %~ (BS.\\ (from' Row <> from
 {-# INLINE updateFromPointing #-}
 
 explainPointing ::
-    forall a. (BM.Bucketed a a, Ord a) => Grid a -> RegionIndicator -> Int -> Removals a -> [ExplainDesc a]
+    forall a. (Geometry a, Ord a) => Grid a -> RegionIndicator -> Int -> Removals a -> [ExplainDesc a]
 explainPointing g ri i m =
     [ PointingDesc d (sources (completeDigitSet BS.\\ ps)) ri (i + 1) changed
     | (d, ps) <- Map.toList byDigit
@@ -98,8 +90,10 @@ explainPointing g ri i m =
         Nothing -> [] -- pushed out from two sides: the grid is contradicted
         Just p
             | ri /= Box -> [(Box, fromIntegral b)]
-            | otherwise -> [(Row, fromIntegral r) | fits third] <> [(Column, fromIntegral c) | fits boxColumn]
+            | otherwise ->
+                [(Row, fromIntegral r) | fits (slice (boxW @a) (fromIntegral r `rem` (boxH @a)))]
+                    <> [(Column, fromIntegral c) | fits (boxColumn ((fromIntegral c - 1) `rem` (boxW @a)))]
           where
             (r, c, b) = cellAt p
-            fits line = any (\k -> BS.null (kept BS.\\ line k)) [0 .. 2]
+            fits line = BS.null (kept BS.\\ line)
 {-# INLINE explainPointing #-}

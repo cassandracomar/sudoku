@@ -198,7 +198,7 @@ upsert :: forall k v. (Bucketed k v) => k -> v -> BitMap k v -> BitMap k v
 upsert = insertWith (const id)
 
 {-# RULES
-"insertWithRepeated" forall f k v1 v2 bm. insertWith f k v1 (insertWith f k v2 bm) = insertWith f k (v1 `f` v2) bm
+"insertWithRepeated" forall f k v1 v2 bm. insertWith f k v1 (insertWith f k v2 bm) = insertWith f k (v2 `f` v1) bm
 "insertWithMempty2" forall k bm. insertWith (<>) k mempty bm = bm
     #-}
 

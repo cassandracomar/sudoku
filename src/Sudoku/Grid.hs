@@ -3,7 +3,9 @@
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE UndecidableInstances #-}
+{-# LANGUAGE UndecidableSuperClasses #-}
 {-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE NoStarIsType #-}
 {-# OPTIONS_GHC -Wno-x-partial #-}
 
 module Sudoku.Grid where
@@ -18,6 +20,7 @@ import Data.Aeson (FromJSON (parseJSON), Options (fieldLabelModifier), ToJSON, d
 import Data.Default (Default (def))
 import Data.Foldable (Foldable (fold))
 import Data.List (intersperse)
+import Data.Proxy (Proxy (..))
 import Data.Set.Lens (setOf)
 import Data.String (IsString)
 import Data.Text.Lazy (Text)
@@ -26,18 +29,34 @@ import Data.Vector.Generic.Lens (ordinals)
 import Data.Word (Word8)
 import Data.Word16Set (bsfolded)
 import GHC.Generics (Generic)
+import GHC.TypeLits (KnownNat, Nat, natVal, type (*), type (<=))
 import GHC.Word (Word16)
 import Sudoku.Cell
 import TextShow (Builder, TextShow (showb), toLazyText, toString, unlinesB)
 import TextShow.Data.Char (showbLitChar)
 import TextShow.Data.List (showbListWith)
 
+import Data.BitMap qualified as BM
 import Data.List qualified as L
 import Data.Set qualified as S
 import Data.Text.Lazy.IO qualified as T
 import Data.Vector qualified as V
 import Data.Vector.Unboxed qualified as VU
 import Data.Word16Set qualified as BS
+
+class
+    (BM.Bucketed a a, KnownNat (BoxH a), KnownNat (BoxW a), BoxH a * BoxW a ~ BM.BucketCount a, BM.BucketCount a <= 15) =>
+    Geometry a
+    where
+    type BoxH a :: Nat
+    type BoxW a :: Nat
+
+instance Geometry Digit where type BoxH Digit = 3; type BoxW Digit = 3
+
+boxH, boxW, size :: forall a. (Geometry a) => Int
+boxH = fromIntegral (natVal (Proxy @(BoxH a))) -- boxW and size likewise
+boxW = fromIntegral (natVal (Proxy @(BoxW a)))
+size = boxH @a * boxW @a
 
 ensure :: (Alternative f) => (a -> Bool) -> a -> f a
 ensure p a = a <$ guard (p a)
@@ -317,7 +336,7 @@ instance (TextShow a, Enum a, Bounded a, VU.IsoUnbox a Word16) => TextShow (Grid
         kts = case lengthOf (knownTuples . folded) g > 0 of
             True -> "" : "Known Tuples:" : toListOf (knownTuples . folded . to showb) g
             False -> []
-    {-# SPECIALIZE showb :: Grid Digit -> Builder #-}
+    {-# SPECIALIZE showb @Digit #-}
 
 instance (TextShow a, Enum a, Bounded a, VU.IsoUnbox a Word16) => Show (Grid a) where
     show = toString . showb
