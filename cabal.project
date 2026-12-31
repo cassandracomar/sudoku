@@ -91,6 +91,7 @@ program-options
                  -dsuppress-timestamps
                  -dsuppress-ticks
                  -rtsopts
+                 "-with-rtsopts=-A1m"
                  -- -fprof-cafs
                  -- -threaded
                  -fomit-yields
