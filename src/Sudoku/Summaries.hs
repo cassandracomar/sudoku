@@ -26,6 +26,7 @@ import Data.List (intersperse, sort)
 import Data.Monoid (Sum (..))
 import Data.Primitive (ByteArray (..))
 import Data.Simdy.Bits (Boolean)
+import Data.Simdy.Horizontal (horizontalMax)
 import Data.Simdy.Internal.Class (MultiPrim (..))
 import Data.Simdy.Internal.VL256 (broadcast)
 import Data.Utils (Into (..), append, (>>>>))
@@ -76,6 +77,7 @@ import Sudoku.Lanes (
  )
 import TextShow (TextShow (showb), toString)
 import TextShow.Data.List (showbListWith)
+import Unsafe.Coerce (unsafeCoerce)
 
 import Data.BitMap qualified as BM
 import Data.Foldable qualified as F
@@ -85,11 +87,13 @@ import Data.IntMap.Monoidal.Strict qualified as M
 import Data.IntMap.Strict qualified as MS
 import Data.Map.Monoidal.Strict qualified as MMS
 import Data.Simdy.Bits qualified as S
+import Data.Simdy.MinMax qualified as S
 import Data.Vector qualified as V
 import Data.Vector.Generic qualified as VG
 import Data.Vector.Generic.Mutable qualified as MVG
 import Data.Vector.Primitive qualified as VP
 import Data.Vector.Unboxed qualified as VU
+import Data.Vector.Unboxed.Base qualified as VUB
 import Data.Vector.Unboxed.Mutable qualified as MVU
 import Data.Word16Set qualified as BS
 import Sudoku.Lanes qualified as L
@@ -593,9 +597,11 @@ loadFlat v = case VP.generate 16 at' of
     VP.Vector (I# off) _ (ByteArray arr) -> indexByteArraySIMD# arr off
   where
     at' i = if i < VU.length v then VU.toURepr (v `VU.unsafeIndex` i) else 0 :: Word16
+{-# INLINE loadFlat #-}
 
 rawCells :: VU.MVector s (Cell a) -> L.Vec s
 rawCells (MV_Cell (VP.MVector off len arr)) = VP.MVector off len arr
+{-# INLINE rawCells #-}
 
 -- | apply updates derived from `RegionSummaries` to `s` as determined by the function `f` at each position (`CellPos`, `Cell`) in `s`.
 applySummary ::
@@ -958,12 +964,40 @@ summarizeWithContradictions l m = summaryOf @VU.Vector @v @a l (perRowAt mkContr
 regionIndices :: forall a. (Enum a, Bounded a) => V.Vector Int
 regionIndices = V.generate (valueCount @a) id
 
--- | check each `Row`, `Column`, and `Box` in the `Grid` to see if it has been solved.
-checkSolved :: (VG.Vector VU.Vector a, Enum a, Bounded a) => RegionSummaries VU.Vector (Contradictions a) -> Bool
-checkSolved summs = checkAcross Row && checkAcross Column && checkAcross Box
+-- only for vectors made by `summaryOf`, which have 16 slots behind them even though they're 9 long
+loadSlots :: (VU.IsoUnbox v Word16) => VU.Vector v -> Lane
+loadSlots v = case unsafeCoerce v :: VP.Vector Word16 of
+    VP.Vector (I# off) _ (ByteArray arr) -> indexByteArraySIMD# arr off
+{-# INLINE loadSlots #-}
+
+loadContras :: CellSummaries VU.Vector (Contradictions a) -> Lanes (Contradictions a)
+loadContras (CellSummaries (V_Contradictions (VUB.V_3 _ es ps (V_Seen (VUB.V_2 _ os ts))))) =
+    ContraLanes (UnionLanes (loadSlots es)) (BitSetLanes (loadSlots ps)) (SeenLanes (loadSlots os) (loadSlots ts))
+{-# INLINE loadContras #-}
+
+-- 0xFFFF in the lanes that are actual regions, 0 in lanes 9-15
+realRegions :: forall a. (Geometry a) => Lane
+realRegions = spread (nonZero (limit - S.min (laneNumber @a) limit))
   where
-    fullSet = setFull ^. _CellSet
-    checkAcross ri = VU.all ((== fullSet) . view (knownDigits . atLeastOnce)) (summs ^. ix ri . byRegion)
+    limit = broadcast (fromIntegral (size @a))
+
+anyRegion ::
+    forall a.
+    (Geometry a) =>
+    (Lanes (Contradictions a) -> Lane) -> RegionSummaries VU.Vector (Contradictions a) -> Bool
+anyRegion f (RegionSummaries rs cs bs) =
+    horizontalMax (keep (realRegions @a) (f (loadContras rs) S..|. f (loadContras cs) S..|. f (loadContras bs))) /= 0
+{-# INLINE anyRegion #-}
+
+allDigits :: forall a. (Geometry a) => Lane
+allDigits = broadcast (BS.getBits (completeDigitSet @a))
+{-# INLINE allDigits #-}
+
+hasContradiction, checkSolved :: forall a. (Geometry a) => RegionSummaries VU.Vector (Contradictions a) -> Bool
+hasContradiction = anyRegion @a \(ContraLanes (UnionLanes e) (BitSetLanes p) (SeenLanes o t)) ->
+    e S..|. t S..|. (allDigits @a `without'` (o S..|. p))
+checkSolved = not . anyRegion @a \(ContraLanes _ _ (SeenLanes o _)) -> allDigits @a `without'` o
+{-# INLINE hasContradiction #-}
 {-# INLINE checkSolved #-}
 
 -- | a description of a single contradiction suitable for output
@@ -1010,11 +1044,20 @@ regionalContradictionsTest !ri !res !l (Contradictions !empt !poss' (Seen !once 
 suitable for output.
 -}
 testForContradictions ::
-    (Hashable a, BM.Bucketed a a) => RegionSummaries VU.Vector (Contradictions a) -> HS.HashSet (ContradictionDesc Int a)
-testForContradictions !summs = mempty & testAcross Row . testAcross Column . testAcross Box
+    (Hashable a, BM.Bucketed a a, Geometry a) =>
+    RegionSummaries VU.Vector (Contradictions a) -> HS.HashSet (ContradictionDesc Int a)
+testForContradictions !summs
+    | hasContradiction summs = describeContradictions summs
+    | otherwise = HS.empty
+{-# SPECIALIZE testForContradictions @Digit #-}
+
+describeContradictions ::
+    (Hashable a, Enum a, Bounded a, VU.Unbox a) =>
+    RegionSummaries VU.Vector (Contradictions a) -> HS.HashSet (ContradictionDesc Int a)
+describeContradictions !summs = mempty & testAcross Row . testAcross Column . testAcross Box -- the old body
   where
     testAcross !ri !e = VU.ifoldl' (regionalContradictionsTest ri) e (summs ^. ix ri . byRegion)
-{-# SPECIALIZE testForContradictions @Digit #-}
+{-# NOINLINE describeContradictions #-}
 
 {-# RULES
 "unionWith/tipR" forall f t1. MS.unionWithKey f t1 MM.Nil = t1
